@@ -1,0 +1,378 @@
+// A cache for things that are slow to produce: a whole page, a query result,
+// or part of a page. Entries are stored in a separate terndb database in the
+// folder `[cache] dir`, so they survive a restart and never touch the site's
+// tables. It is off unless `[cache] enabled` is true:
+//
+//     let html = cache::get_or_set(ctx, "sidebar", || ctx.site.templates.render("sidebar.html", data))?
+//     urls::get("archive/", cache::page(archive, ttl_secs: 600))
+//
+// Each entry lasts `ttl_secs` seconds: `[cache] ttl_secs` when a call passes
+// 0, and until deleted when a call passes a negative number.
+// `wings clearcache` empties the cache.
+use {
+    std::{encoding::{base64, json}, errors, http, time}
+    std::sync::AtomicI64
+    sqlx
+    sqlx::migrate::{Migration, Step, Type, column}
+    sqlx::query
+    crate::settings::Settings
+    crate::urls::View
+    crate::views::{Ctx, HttpError}
+}
+
+#[cfg(feature = "terndb")]
+use terndb::driver as tern
+
+/// The table that stores the cache's entries.
+pub const TABLE: String = "wings_cache"
+
+// When expired entries were last removed, in Unix milliseconds.
+static LAST_PURGE: AtomicI64 = AtomicI64::new(0)
+
+/// The cache's database and the default entry lifetime.
+#[cfg(feature = "terndb")]
+pub struct Store {
+    pool: sqlx::Pool<tern::Driver>
+    ttl_secs: i64
+}
+
+/// The cache stores its entries in terndb, which is missing from a build
+/// without the `terndb` feature.
+#[cfg(not(feature = "terndb"))]
+pub struct Store {
+    ttl_secs: i64
+}
+
+/// The cache's table, created when the folder is new.
+pub fn migrations() -> Vec<Migration> {
+    #[Migration {
+        id: "cache.0001_initial"
+        steps: #[
+            Step::CreateTable(TABLE, #[column("id", Type::Id), column("key", Type::Text), column("value", Type::Text), column("expires", Type::Int)])
+            Step::Unique(TABLE, #["key"])
+            Step::CreateIndex(TABLE, "expires")
+        ]
+    }]
+}
+
+/// Opens the cache described by `[cache]`, creating its folder and table if
+/// needed.
+#[cfg(feature = "terndb")]
+pub fn open(settings: Settings) -> Result<Store, errors::Error> {
+    let dir = settings.cache.dir
+    let pool = sqlx::worker_pool(tern::Driver {}, tern::NAME, dir).map_err(|e| errors::wrap(e, f"wings: opening the cache at {dir}"))?
+    let mut conn = pool.acquire()?
+    let _ = sqlx::migrate::run(&mut conn, migrations())?
+    Ok(Store { pool, ttl_secs: settings.cache.ttl_secs })
+}
+
+#[cfg(not(feature = "terndb"))]
+pub fn open(settings: Settings) -> Result<Store, errors::Error> {
+    Err(errors::new(f"wings: [cache] keeps its entries in terndb; build with the terndb feature (with postgres too: --features postgres,terndb) or set [cache] enabled = false"))
+}
+
+#[cfg(feature = "terndb")]
+type Conn = sqlx::Db<tern::Driver>
+
+#[cfg(feature = "terndb")]
+fn connect(ctx: Ctx) -> Result<(Conn, i64), errors::Error> {
+    match ctx.site.cache {
+        Some(store) => Ok((store.pool.acquire()?, store.ttl_secs))
+        None => Err(errors::new("wings: the cache is off; set [cache] enabled = true in settings.toml"))
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Entry {
+    value: String
+    expires: i64
+}
+
+// When an entry created now expires, in Unix milliseconds, given `ttl_secs`
+// (`default` for 0, never for less than 0).
+fn expiry(ttl_secs: i64, default: i64) -> i64 {
+    let secs = if ttl_secs == 0 { default } else { ttl_secs }
+    if secs < 0 { i64::MAX } else { time::now_ms() + secs * 1000 }
+}
+
+/// The value stored under `key`, unless there is none or it has expired.
+#[cfg(feature = "terndb")]
+pub fn get(ctx: Ctx, key: String) -> Result<Option<String>, errors::Error> {
+    let mut conn, _ = connect(ctx)?
+    let Some(entry) = sqlx::optional::<Entry>(&mut conn, query::select(TABLE).columns(["value", "expires"]).where_eq("key", key))? else {
+        return Ok(None)
+    }
+    if entry.expires <= time::now_ms() {
+        let _ = sqlx::exec(&mut conn, query::delete(TABLE).where_eq("key", key))?
+        return Ok(None)
+    }
+    Ok(Some(entry.value))
+}
+
+/// Stores `value` under `key` for `ttl_secs` seconds, replacing any
+/// previous value.
+#[cfg(feature = "terndb")]
+pub fn set(ctx: Ctx, key: String, value: String, ttl_secs: i64 = 0) -> Result<(), errors::Error> {
+    let mut conn, default = connect(ctx)?
+    let expires = expiry(ttl_secs, default)
+    sqlx::atomic(&mut conn, |db| {
+        let _ = sqlx::exec(db, query::delete(TABLE).where_eq("key", key))?
+        let _ = sqlx::insert(db, query::insert(TABLE).set("key", key).set("value", value).set("expires", expires))?
+        Ok(())
+    })?
+    purge(&mut conn, default)
+}
+
+// Removes expired entries, at most once per default lifetime, so a key that
+// is never read again does not stay forever.
+#[cfg(feature = "terndb")]
+fn purge(conn: &mut Conn, default: i64) -> Result<(), errors::Error> {
+    let now = time::now_ms()
+    let last = LAST_PURGE.load()
+    if now - last < default.max(1) * 1000 || !LAST_PURGE.compare_exchange(last, now) {
+        return Ok(())
+    }
+    let _ = sqlx::exec(conn, query::delete(TABLE).filter("expires", query::Op::Le, now))?
+    Ok(())
+}
+
+/// Removes the value stored under `key`.
+#[cfg(feature = "terndb")]
+pub fn delete(ctx: Ctx, key: String) -> Result<(), errors::Error> {
+    let mut conn, _ = connect(ctx)?
+    let _ = sqlx::exec(&mut conn, query::delete(TABLE).where_eq("key", key))?
+    Ok(())
+}
+
+/// The value stored under `key`, or else the value `make` returns, which is
+/// stored for `ttl_secs` seconds.
+#[cfg(feature = "terndb")]
+pub fn get_or_set(ctx: Ctx, key: String, make: Fn() -> Result<String, errors::Error>, ttl_secs: i64 = 0) -> Result<String, errors::Error> {
+    if let Some(found) = get(ctx, key)? {
+        return Ok(found)
+    }
+    let made = make()?
+    set(ctx, key, made, ttl_secs: ttl_secs)?
+    Ok(made)
+}
+
+/// The value of type `T` stored under `key` (see `set_value`).
+#[cfg(feature = "terndb")]
+pub fn get_value<T>(ctx: Ctx, key: String) -> Result<Option<T>, errors::Error> {
+    match get(ctx, key)? {
+        Some(text) => Ok(Some(json::decode::<T>(text)?))
+        None => Ok(None)
+    }
+}
+
+/// Stores `value`, of any type that can be encoded as JSON, under `key`.
+#[cfg(feature = "terndb")]
+pub fn set_value<T>(ctx: Ctx, key: String, value: T, ttl_secs: i64 = 0) -> Result<(), errors::Error> {
+    set(ctx, key, json::encode::<T>(value)?, ttl_secs: ttl_secs)
+}
+
+/// Empties the cache described by `settings`: every entry, or with `expired`
+/// only expired entries. Returns how many it removed.
+#[cfg(feature = "terndb")]
+pub fn clear(settings: Settings, expired: bool = false) -> Result<i64, errors::Error> {
+    let store = open(settings)?
+    let mut conn = store.pool.acquire()?
+    let q = if expired { query::delete(TABLE).filter("expires", query::Op::Le, time::now_ms()) } else { query::delete(TABLE) }
+    sqlx::exec(&mut conn, q)
+}
+
+#[cfg(not(feature = "terndb"))]
+pub fn clear(settings: Settings, expired: bool = false) -> Result<i64, errors::Error> {
+    let _ = open(settings)?
+    Ok(0)
+}
+
+// A page as the cache stores it.
+struct Stored {
+    status: i64
+    content_type: String
+    headers: Vec<(String, String)>
+    /// The body's bytes, in base64.
+    body: String
+}
+
+/// `view` with its responses cached for `ttl_secs` seconds, so a request for
+/// the same address in that time is served without running the view. Only
+/// `GET` and `HEAD` requests on routes without a session are cached, and only
+/// `200` responses that set no cookie and whose `Cache-Control` allows it. A
+/// response that varies by request headers (`Vary`) is cached separately for
+/// each combination of their values; one that varies by every header (`Vary:
+/// *`) is not cached. With the cache off, `view` handles every request.
+pub fn page(view: View, ttl_secs: i64 = 0) -> View {
+    |r, ctx| cached(view, ttl_secs, r, ctx)
+}
+
+#[cfg(feature = "terndb")]
+fn cached(view: View, ttl_secs: i64, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    if ctx.site.cache.is_none() || (r.method != "GET" && r.method != "HEAD") || ctx.state.is_some() {
+        return view(r, ctx)
+    }
+    let address = if r.query == "" { r.path } else { f"{r.path}?{r.query}" }
+    if let Some(varies) = get(ctx, f"vary:{address}")? && let Some(text) = get(ctx, page_key(address, varies, r))? {
+        return Ok(rebuilt(json::decode::<Stored>(text)?)?)
+    }
+    let response = view(r, ctx)?
+    if let Some(varies) = keepable(response) {
+        let stored = Stored {
+            status: response.status
+            content_type: response.content_type
+            headers: response.headers
+            body: base64::encode(response.raw_bytes)
+        }
+        set(ctx, f"vary:{address}", varies, ttl_secs: ttl_secs)?
+        set(ctx, page_key(address, varies, r), json::encode(stored)?, ttl_secs: ttl_secs)?
+    }
+    Ok(response)
+}
+
+#[cfg(not(feature = "terndb"))]
+fn cached(view: View, _ttl_secs: i64, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    view(r, ctx)
+}
+
+// The headers `response` varies by, lowercase and joined by commas, if it can
+// be cached.
+fn keepable(response: http::Response) -> Option<String> {
+    if response.status != 200 {
+        return None
+    }
+    let mut varies: Vec<String> = #[]
+    for (name, value) in response.headers {
+        let lower = name.to_lowercase()
+        if lower == "set-cookie" {
+            return None
+        }
+        if lower == "cache-control" && value.to_lowercase().split(",").any(|d| #["private", "no-store", "no-cache"].contains(d.trim())) {
+            return None
+        }
+        if lower == "vary" {
+            for part in value.split(",") {
+                let header = part.trim().to_lowercase()
+                if header == "*" {
+                    return None
+                }
+                if header != "" && !varies.contains(header) {
+                    varies.push(header)
+                }
+            }
+        }
+    }
+    varies.sort()
+    Some(varies.join(","))
+}
+
+// The cache key for `address`'s page, given `r`'s values for the headers in
+// `varies`.
+fn page_key(address: String, varies: String, r: http::Request) -> String {
+    let values = varies.split(",").filter(|h| h != "").map(|h| f"{h}={r.header_value(h)}").join("\n")
+    f"page:{address}\n{values}"
+}
+
+fn rebuilt(stored: Stored) -> Result<http::Response, errors::Error> {
+    let mut response = http::Response { status: stored.status, body: base64::decode(stored.body)?, content_type: stored.content_type }
+    for (name, value) in stored.headers {
+        response = response.with_header(name, value)
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+#[cfg(feature = "terndb")]
+mod tests {
+    use {
+        std::{errors, http, time}
+        std::sync::AtomicI64
+        crate::{App, cache, test, urls}
+        crate::views::{Ctx, HttpError}
+    }
+
+    static RUNS: AtomicI64 = AtomicI64::new(0)
+
+    fn counted(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        let n = RUNS.fetch_add(1) + 1
+        Ok(http::Response::text(200, f"run {n}"))
+    }
+
+    fn by_language(r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        let n = RUNS.fetch_add(1) + 1
+        Ok(http::Response::text(200, f"{r.header_value("accept-language")} {n}").with_header("Vary", "Accept-Language"))
+    }
+
+    fn private(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        let n = RUNS.fetch_add(1) + 1
+        Ok(http::Response::text(200, f"mine {n}").with_header("Cache-Control", "private"))
+    }
+
+    fn client(settings: String = "[cache]\nenabled = true\n") -> Result<test::Client, errors::Error> {
+        let pages = App {
+            name: "pages"
+            urls: #[
+                urls::get("count", cache::page(counted))
+                urls::get("lang", cache::page(by_language))
+                urls::get("private", cache::page(private))
+            ]
+        }
+        test::client(#[pages], settings)
+    }
+
+    fn run_of(body: String) -> i64 {
+        body.split(" ").last().unwrap_or("").to_i64().unwrap_or(-1)
+    }
+
+    #[test]
+    fn values_are_kept_until_they_expire_or_are_deleted() -> Result<(), errors::Error> {
+        let c = client()?
+        let ctx = c.ctx()
+        assert_eq(cache::get(ctx, "a")?, None)
+        cache::set(ctx, "a", "one")?
+        cache::set(ctx, "a", "two")?
+        assert_eq(cache::get(ctx, "a")?, Some("two"))
+        cache::set(ctx, "gone", "x", ttl_secs: 1)?
+        time::sleep(1100)
+        assert_eq(cache::get(ctx, "gone")?, None)
+        cache::delete(ctx, "a")?
+        assert_eq(cache::get(ctx, "a")?, None)
+        assert_eq(cache::get_or_set(ctx, "b", || Ok("made"))?, "made")
+        assert_eq(cache::get_or_set(ctx, "b", || Ok("made again"))?, "made")
+        cache::set_value::<Vec<i64>>(ctx, "list", #[1, 2, 3])?
+        assert_eq(cache::get_value::<Vec<i64>>(ctx, "list")?, Some(#[1, 2, 3]))
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_is_answered_from_the_cache_once_kept() -> Result<(), errors::Error> {
+        let mut c = client()?
+        let first = run_of(c.get("/count").body)
+        assert_eq(run_of(c.get("/count").body), first)
+        assert(run_of(c.get("/count?x=1").body) != first, "another query is another page")
+        let private_first = run_of(c.get("/private").body)
+        assert(run_of(c.get("/private").body) != private_first, "a private page is not kept")
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_that_varies_is_kept_once_per_value() -> Result<(), errors::Error> {
+        let mut c = client()?
+        let ask = |c: &mut test::Client, lang: String| c.request(http::Request { method: "GET", path: "/lang", query: "", headers: #[("Accept-Language", lang)], body: "" }).body
+        let de = ask(&mut c, "de")
+        let fr = ask(&mut c, "fr")
+        assert(de.starts_with("de ") && fr.starts_with("fr "), f"{de} / {fr}")
+        assert_eq(ask(&mut c, "de"), de)
+        assert_eq(ask(&mut c, "fr"), fr)
+        Ok(())
+    }
+
+    #[test]
+    fn a_site_without_the_cache_answers_every_request_itself() -> Result<(), errors::Error> {
+        let mut c = client(settings: "")?
+        let first = run_of(c.get("/count").body)
+        assert(run_of(c.get("/count").body) != first)
+        assert(cache::get(c.ctx(), "a").is_err_and(|e| e.message().contains("enabled")))
+        Ok(())
+    }
+}

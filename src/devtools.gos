@@ -1,0 +1,463 @@
+// The development tools `wings mcp` offers an agent: the project's routes,
+// settings, templates, and database contents, and in-process requests. The
+// `wings` command runs them through the project's program (`mcp-list`,
+// `mcp-call TOOL`), so each result reflects the files on disk.
+use {
+    std::{errors, http, io, strings}
+    std::encoding::json
+    std::database::sql
+    sqlx
+    sqlx::migrate
+    web::mcp
+    crate::{App, Handler, agents, db, nothing_to_migrate, site_without_database, static_dirs}
+    crate::settings::Settings
+    crate::views::Site
+}
+
+/// The prefix of every development tool's name.
+pub const PREFIX: String = "wings_"
+
+/// Every tool the project offers: the development tools, then its agent
+/// routes and app tools. Refused unless `[server] debug = true`, so a live
+/// site's settings are never exposed.
+pub fn tools(settings: Settings, apps: Vec<App>) -> Result<Vec<mcp::Tool>, errors::Error> {
+    if !settings.server.debug {
+        return Err(errors::new("the development tools need [server] debug = true in settings.toml"))
+    }
+    let mut s = site_without_database(settings, apps)?
+    // A running server may have the database open; every tool except the ones
+    // that open it still works.
+    let pool_error = if !crate::uses_database(settings, apps) {
+        "this site has no database: no app declares migrations and settings.toml has no [database]"
+    } else {
+        match db::pool(settings) {
+            Ok(p) => {
+                s.pool = Some(p)
+                ""
+            }
+            Err(e) => f"{e}"
+        }
+    }
+    let mut out = #[
+        tool("routes", "Every route: its method (GET, POST, ..., SOCKET, AGENT), pattern, name, and an agent route's description.", none(), |_a| routes(s))
+        tool("reverse", "The URL of the route named `name`, its captures filled from `args`.", props(#[("name", "string"), ("args", "object")], #["name"]), |a| reverse(s, a))
+        tool("settings", "The settings in effect, environment overrides applied, with secrets redacted.", none(), |_a| shown_settings(settings))
+        tool("check", "Builds the site as `wings check` does: settings, routes, database, and templates.", none(), |_a| check(settings, apps))
+        tool("templates", "Every template, with the folder it is read from.", none(), |_a| templates(s))
+        tool("render", "The template `template` rendered with the JSON `data`.", props(#[("template", "string"), ("data", "object")], #["template"]), |a| render(s, a))
+        tool("request", "An HTTP request served in process, as the running site would: `method` (GET by default), `path`, `headers`, and `body`.", props(#[("method", "string"), ("path", "string"), ("headers", "object"), ("body", "string")], #["path"]), |a| request(s, static_dirs(settings, apps), pool_error, a))
+        tool("migrations", "The ids of the migrations applied and pending.", none(), |_a| migrations(settings, apps))
+        tool("migrate", "Applies the pending migrations.", none(), |_a| migrate_all(settings, apps))
+        tool("query", "Runs a read-only SQL query against the development database; it can never write.", props(#[("sql", "string")], #["sql"]), |a| query(settings, a))
+        tool("execute", "Runs a SQL statement that writes to the development database.", props(#[("sql", "string")], #["sql"]), |a| execute(settings, a))
+    ]
+    out.extend(agents::mcp_tools(s))
+    Ok(out)
+}
+
+/// Prints every tool as JSON (`{name, description, inputSchema}` each) for
+/// the `wings` command's `tools/list`.
+pub fn print_list(settings: Settings, apps: Vec<App>) -> Result<(), errors::Error> {
+    let listed = tools(settings, apps)?.map(|t| object(#[
+        ("name", json::Value::String(t.name))
+        ("description", json::Value::String(t.description))
+        ("inputSchema", t.input_schema)
+    ]))
+    println(json::encode(json::Value::Array(listed))?)
+    Ok(())
+}
+
+/// Runs the tool `name` with the JSON arguments on stdin and prints its
+/// result as `{text, structured, isError}`.
+pub fn call_from_stdin(settings: Settings, apps: Vec<App>, name: String) -> Result<(), errors::Error> {
+    let text = io::stdin().read_to_string()
+    let args = if text.trim() == "" { json::Value::object() } else { json::parse(text)? }
+    let all = tools(settings, apps)?
+    let Some(t) = all.iter().find(|t| t.name == name) else {
+        return Err(errors::new(f"no tool is named {name}"))
+    }
+    let result = (t.run)(args)
+    println(json::encode(object(#[
+        ("text", json::Value::String(result.text))
+        ("structured", result.structured.unwrap_or(json::Value::Null))
+        ("isError", json::Value::Bool(result.is_error))
+    ]))?)
+    Ok(())
+}
+
+fn tool(name: String, description: String, input_schema: json::Value, run: Fn(json::Value) -> Result<json::Value, errors::Error>) -> mcp::Tool {
+    mcp::Tool {
+        name: PREFIX + name
+        description
+        input_schema
+        run: |args| match run(args) {
+            Ok(v) => mcp::ToolResult { text: json::encode(v).unwrap_or(""), structured: Some(v) }
+            Err(e) => mcp::ToolResult { text: f"{e}", is_error: true }
+        }
+    }
+}
+
+fn none() -> json::Value {
+    props(#[], #[])
+}
+
+// An object schema with `fields` (each `(name, JSON type)`) and `required`.
+fn props(fields: Vec<(String, String)>, required: Vec<String>) -> json::Value {
+    let mut properties = json::Value::object()
+    for (name, ty) in fields {
+        let _ = json::set(&mut properties, name, object(#[("type", json::Value::String(ty))]))
+    }
+    object(#[
+        ("type", json::Value::String("object"))
+        ("properties", properties)
+        ("required", json::Value::Array(required.map(|r| json::Value::String(r))))
+    ])
+}
+
+fn text_arg(args: json::Value, name: String) -> Result<String, errors::Error> {
+    json::get(args, name).and_then(|v| json::as_str(v)).ok_or_else(|| errors::new(f"`{name}` is required, a string"))
+}
+
+fn routes(s: Site) -> Result<json::Value, errors::Error> {
+    let agents_by_name = s.urls.agents()
+    let rows = s.urls.table().map(|(method, pattern, name)| object(#[
+        ("method", json::Value::String(method))
+        ("pattern", json::Value::String(pattern))
+        ("name", json::Value::String(name))
+        ("about", json::Value::String(agents_by_name.iter().find(|a| a.name == name && name != "").map(|a| a.about).unwrap_or("")))
+    ]))
+    Ok(object(#[("routes", json::Value::Array(rows))]))
+}
+
+fn reverse(s: Site, args: json::Value) -> Result<json::Value, errors::Error> {
+    let name = text_arg(args, "name")?
+    let captures = json::get(args, "args").and_then(|a| json::entries(a)).unwrap_or(#[])
+        .filter_map(|(k, v)| json::as_str(v).map(|t| (k, t)))
+    Ok(object(#[("url", json::Value::String(s.urls.reverse(name, captures)?))]))
+}
+
+fn shown_settings(settings: Settings) -> Result<json::Value, errors::Error> {
+    let mut shown = json::to_value::<Settings>(settings)?
+    let mut secret = json::get(shown, "secret").unwrap_or(json::Value::object())
+    if json::get(secret, "key").and_then(|k| json::as_str(k)).is_some_and(|k| k != "") {
+        let _ = json::set(&mut secret, "key", json::Value::String("<redacted>"))
+        let _ = json::set(&mut shown, "secret", secret)
+    }
+    let mut mail = json::get(shown, "mail").unwrap_or(json::Value::object())
+    if json::get(mail, "password").and_then(|k| json::as_str(k)).is_some_and(|k| k != "") {
+        let _ = json::set(&mut mail, "password", json::Value::String("<redacted>"))
+        let _ = json::set(&mut shown, "mail", mail)
+    }
+    let mut database = json::get(shown, "database").unwrap_or(json::Value::object())
+    let url = json::get(database, "url").and_then(|u| json::as_str(u)).unwrap_or("")
+    let _ = json::set(&mut database, "url", json::Value::String(redact_url(url)))
+    let _ = json::set(&mut shown, "database", database)
+    Ok(shown)
+}
+
+/// `url` with any password replaced by `<redacted>`: the `password=` of a
+/// keyword connection string, or the `user:password@` of a URL.
+pub fn redact_url(url: String) -> String {
+    if let Some(rest) = url.split_once("://").map(|(_, r)| r) && let Some(at) = strings::byte_find(rest, "@") {
+        let userinfo = rest.substring(0, at)
+        if let Some((user, _)) = userinfo.split_once(":") {
+            let scheme_len = url.byte_len() - rest.byte_len()
+            return url.substring(0, scheme_len) + user + ":<redacted>" + rest.substring(at, rest.byte_len())
+        }
+        return url
+    }
+    url.split(" ").map(|part| if part.starts_with("password=") { "password=<redacted>" } else { part }).join(" ")
+}
+
+fn check(settings: Settings, apps: Vec<App>) -> Result<json::Value, errors::Error> {
+    let s = crate::site(settings, apps)?
+    if let Some(p) = s.pool {
+        let _ = p.acquire()?
+    }
+    Ok(object(#[
+        ("apps", json::Value::Int(apps.len()))
+        ("routes", json::Value::Int(s.urls.table().len()))
+        ("static", json::Value::String(s.static_prefix))
+    ]))
+}
+
+fn templates(s: Site) -> Result<json::Value, errors::Error> {
+    let rows = s.templates.names().map(|(name, folder)| object(#[("name", json::Value::String(name)), ("folder", json::Value::String(folder))]))
+    Ok(object(#[("templates", json::Value::Array(rows))]))
+}
+
+fn render(s: Site, args: json::Value) -> Result<json::Value, errors::Error> {
+    let name = text_arg(args, "template")?
+    let data = json::get(args, "data").unwrap_or(json::Value::object())
+    Ok(object(#[("html", json::Value::String(s.templates.render(name, data)?))]))
+}
+
+fn request(s: Site, statics: Vec<String>, pool_error: String, args: json::Value) -> Result<json::Value, errors::Error> {
+    let target = text_arg(args, "path")?
+    let path, query = target.split_once("?").unwrap_or((target, ""))
+    let headers = json::get(args, "headers").and_then(|h| json::entries(h)).unwrap_or(#[])
+        .filter_map(|(k, v)| json::as_str(v).map(|t| (k, t)))
+    let r = http::Request {
+        method: json::get(args, "method").and_then(|m| json::as_str(m)).unwrap_or("GET").to_uppercase()
+        path
+        query
+        headers
+        body: json::get(args, "body").and_then(|b| json::as_str(b)).unwrap_or("")
+    }
+    let response = Handler { site: Frozen::new(s), static_dirs: statics }.serve(r)
+    let mut out = object(#[
+        ("status", json::Value::Int(response.status))
+        ("headers", object(response.headers.map(|(k, v)| (k, json::Value::String(v)))))
+        ("body", json::Value::String(response.body))
+    ])
+    if pool_error != "" {
+        let _ = json::set(&mut out, "database", json::Value::String(pool_error))
+    }
+    Ok(out)
+}
+
+fn all_migrations(apps: Vec<App>) -> Vec<migrate::Migration> {
+    let mut all: Vec<migrate::Migration> = #[]
+    for app in apps { all.extend(app.migrations) }
+    all
+}
+
+fn migrations(settings: Settings, apps: Vec<App>) -> Result<json::Value, errors::Error> {
+    let ids = all_migrations(apps).map(|m| m.id)
+    // A database with no migrations has no table recording them, and a folder
+    // not yet created is empty: in both, nothing has been applied.
+    let applied = match db::open_read_only(settings) {
+        Ok(mut conn) => if has_migration_table(&mut conn) { migrate::applied(&mut conn)? } else { #[] }
+        Err(_) => #[]
+    }
+    Ok(object(#[
+        ("applied", json::Value::Array(applied.map(|id| json::Value::String(id))))
+        ("pending", json::Value::Array(ids.filter(|id| !applied.contains(id)).map(|id| json::Value::String(id))))
+    ]))
+}
+
+fn has_migration_table(conn: &mut db::Db) -> bool {
+    conn.query(f"SELECT id FROM {migrate::TABLE} LIMIT 1", #[]).is_ok()
+}
+
+fn migrate_all(settings: Settings, apps: Vec<App>) -> Result<json::Value, errors::Error> {
+    let all = all_migrations(apps)
+    if all.is_empty() {
+        return Ok(object(#[
+            ("applied", json::Value::Array(#[]))
+            ("note", json::Value::String(nothing_to_migrate(apps)))
+        ]))
+    }
+    let ran = db::migrate(settings, all).map_err(held)?
+    Ok(object(#[("applied", json::Value::Array(ran.map(|id| json::Value::String(id))))]))
+}
+
+fn query(settings: Settings, args: json::Value) -> Result<json::Value, errors::Error> {
+    let text = text_arg(args, "sql")?
+    let mut conn = db::open_read_only(settings)?
+    let mut rows = conn.query(text, #[])?
+    let columns = rows.columns()
+    let mut out: Vec<json::Value> = #[]
+    while let Some(row) = rows.next_row()? {
+        let mut item = json::Value::object()
+        for c in columns {
+            let _ = json::set(&mut item, c, cell(row, c))
+        }
+        out.push(item)
+    }
+    Ok(object(#[
+        ("columns", json::Value::Array(columns.map(|c| json::Value::String(c))))
+        ("rows", json::Value::Array(out))
+    ]))
+}
+
+// A column's value as JSON, in the type the driver returned.
+fn cell(row: sqlx::Row, column: String) -> json::Value {
+    match row.value(column) {
+        Ok(sql::Value::Int(n)) => json::Value::Int(n)
+        Ok(sql::Value::Float(f)) => json::Value::Float(f)
+        Ok(sql::Value::Bool(b)) => json::Value::Bool(b)
+        Ok(sql::Value::Text(t)) => json::Value::String(t)
+        Ok(sql::Value::Blob(_)) => json::Value::String("")
+        Ok(sql::Value::Null) | Err(_) => json::Value::Null
+    }
+}
+
+fn execute(settings: Settings, args: json::Value) -> Result<json::Value, errors::Error> {
+    let text = text_arg(args, "sql")?
+    let mut conn = db::open(settings).map_err(held)?
+    let affected = conn.execute(text, #[])?
+    Ok(object(#[("rows_affected", json::Value::Int(affected))]))
+}
+
+// When opening fails because another process has the database open for
+// writing, the error says so and names the usual cause.
+fn held(e: errors::Error) -> errors::Error {
+    if f"{e}".contains("already open for writing") {
+        errors::wrap(e, "the database is held by another process, likely a running `wings run`; stop it to write")
+    } else {
+        e
+    }
+}
+
+fn object(members: Vec<(String, json::Value)>) -> json::Value {
+    let mut out = json::Value::object()
+    for (k, v) in members {
+        let _ = json::set(&mut out, k, v)
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, fs, http, path}
+        std::encoding::json
+        sqlx::migrate::{Migration, Step, Type, column}
+        web::mcp
+        super::{redact_url, tools}
+        crate::App
+        crate::settings::Settings
+        crate::test
+        crate::test::TestDatabase
+        crate::urls::get
+        crate::views::{Ctx, HttpError}
+    }
+
+    fn hello(_r: http::Request, c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(200, f"hello {c.param("name").unwrap_or("")}"))
+    }
+
+    fn project(root: String, debug: bool) -> Result<(Settings, Vec<App>, TestDatabase), errors::Error> {
+        fs::create_dir_all(path::join(root, "templates/pages"))?
+        fs::create_dir_all(path::join(root, "static"))?
+        fs::write(path::join(root, "templates/pages/hello.html"), "<p>{{.name}}</p>\n".bytes())?
+        let mut settings = Settings {}
+        settings.server.debug = debug
+        settings.templates.dirs = #[path::join(root, "templates")]
+        settings.statics.dirs = #[path::join(root, "static")]
+        settings.secret.key = "s3cret-key"
+        let database = test::database(&mut settings)?
+        let app = App {
+            name: "pages"
+            urls: #[get("hello/{name}", hello, name: "hello")]
+            migrations: #[Migration { id: "pages.0001_notes", steps: #[Step::CreateTable("notes", #[column("id", Type::Id), column("body", Type::Text)])] }]
+        }
+        Ok((settings, #[app], database))
+    }
+
+    fn call(all: Vec<mcp::Tool>, name: String, args: String) -> Result<mcp::ToolResult, errors::Error> {
+        let Some(t) = all.iter().find(|t| t.name == name) else {
+            return Err(errors::new(f"no tool {name}"))
+        }
+        Ok((t.run)(json::parse(args)?))
+    }
+
+    fn at(r: mcp::ToolResult, pointer: String) -> json::Value {
+        r.structured.and_then(|v| json::pointer(v, pointer)).unwrap_or(json::Value::Null)
+    }
+
+    #[test]
+    fn the_tools_refuse_outside_debug() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-devtools")?
+        let settings, apps, _db = project(dir.path(), false)?
+        assert(tools(settings, apps).is_err())
+        Ok(())
+    }
+
+    #[test]
+    fn routes_reverse_templates_and_render_answer_the_project() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-devtools")?
+        let settings, apps, _db = project(dir.path(), true)?
+        let all = tools(settings, apps)?
+        let routes = call(all, "wings_routes", "{}")?
+        assert(!routes.is_error, routes.text)
+        assert_eq(json::as_str(at(routes, "/routes/0/pattern")), Some("/hello/{name}"))
+        assert_eq(json::as_str(at(routes, "/routes/0/method")), Some("GET"))
+        let url = call(all, "wings_reverse", """{"name": "hello", "args": {"name": "a b"}}""")?
+        assert_eq(json::as_str(at(url, "/url")), Some("/hello/a%20b"))
+        let templates = call(all, "wings_templates", "{}")?
+        assert_eq(json::as_str(at(templates, "/templates/0/name")), Some("pages/hello.html"))
+        let html = call(all, "wings_render", """{"template": "pages/hello.html", "data": {"name": "wings"}}""")?
+        assert_eq(json::as_str(at(html, "/html")), Some("<p>wings</p>\n"))
+        let missing = call(all, "wings_render", """{"template": "nope.html", "data": {}}""")?
+        assert(missing.is_error)
+        Ok(())
+    }
+
+    #[test]
+    fn request_reaches_a_view_in_process() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-devtools")?
+        let settings, apps, _db = project(dir.path(), true)?
+        let r = call(tools(settings, apps)?, "wings_request", """{"method": "GET", "path": "/hello/there"}""")?
+        assert_eq(json::as_i64(at(r, "/status")), Some(200))
+        assert_eq(json::as_str(at(r, "/body")), Some("hello there"))
+        let missing = call(tools(settings, apps)?, "wings_request", """{"path": "/nowhere"}""")?
+        assert_eq(json::as_i64(at(missing, "/status")), Some(404))
+        Ok(())
+    }
+
+    #[test]
+    fn migrations_lists_then_migrate_applies() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-devtools")?
+        let settings, apps, _db = project(dir.path(), true)?
+        let before = call(tools(settings, apps)?, "wings_migrations", "{}")?
+        assert_eq(json::encode(at(before, "/pending"))?, """["pages.0001_notes"]""")
+        let ran = call(tools(settings, apps)?, "wings_migrate", "{}")?
+        assert_eq(json::encode(at(ran, "/applied"))?, """["pages.0001_notes"]""")
+        let after = call(tools(settings, apps)?, "wings_migrations", "{}")?
+        assert_eq(json::encode(at(after, "/pending"))?, "[]")
+        assert_eq(json::encode(at(after, "/applied"))?, """["pages.0001_notes"]""")
+        Ok(())
+    }
+
+    #[test]
+    fn query_reads_and_cannot_write() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-devtools")?
+        let settings, apps, _db = project(dir.path(), true)?
+        let _ = call(tools(settings, apps)?, "wings_migrate", "{}")?
+        let wrote = call(tools(settings, apps)?, "wings_execute", """{"sql": "INSERT INTO notes (body) VALUES ('hi')"}""")?
+        assert_eq(json::as_i64(at(wrote, "/rows_affected")), Some(1))
+        let read = call(tools(settings, apps)?, "wings_query", """{"sql": "SELECT id, body FROM notes"}""")?
+        assert(!read.is_error, read.text)
+        assert_eq(json::encode(at(read, "/columns"))?, """["id","body"]""")
+        assert_eq(json::as_str(at(read, "/rows/0/body")), Some("hi"))
+        assert_eq(json::as_i64(at(read, "/rows/0/id")), Some(1))
+        let refused = call(tools(settings, apps)?, "wings_query", """{"sql": "INSERT INTO notes (body) VALUES ('no')"}""")?
+        assert(refused.is_error, refused.text)
+        let count = call(tools(settings, apps)?, "wings_query", """{"sql": "SELECT body FROM notes"}""")?
+        assert_eq(json::len(at(count, "/rows")), Some(1))
+        Ok(())
+    }
+
+    #[test]
+    fn settings_redacts_secrets() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-devtools")?
+        let settings, apps, _db = project(dir.path(), true)?
+        let shown = call(tools(settings, apps)?, "wings_settings", "{}")?
+        assert(!shown.text.contains("s3cret-key"), shown.text)
+        assert_eq(json::as_str(at(shown, "/secret/key")), Some("<redacted>"))
+        assert_eq(json::as_bool(at(shown, "/server/debug")), Some(true))
+        assert_eq(redact_url("host=db user=app password=s3cret dbname=site"), "host=db user=app password=<redacted> dbname=site")
+        assert_eq(redact_url("postgres://app:s3cret@db:5432/site"), "postgres://app:<redacted>@db:5432/site")
+        assert_eq(redact_url("data"), "data")
+        Ok(())
+    }
+
+    // A terndb folder's write lock; a PostgreSQL server has no such file.
+    #[cfg(not(feature = "postgres"))]
+    #[test]
+    fn a_held_database_names_the_holder() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-devtools")?
+        let settings, apps, _db = project(dir.path(), true)?
+        let _ = call(tools(settings, apps)?, "wings_migrate", "{}")?
+        let lock = fs::File::open(path::join(settings.database.url, "LOCK"))?
+        assert(lock.try_lock_exclusive()?)
+        let r = call(tools(settings, apps)?, "wings_execute", """{"sql": "INSERT INTO notes (body) VALUES ('x')"}""")?
+        assert(r.is_error)
+        assert(r.text.contains("another process"), r.text)
+        let read = call(tools(settings, apps)?, "wings_query", """{"sql": "SELECT body FROM notes"}""")?
+        assert(!read.is_error, read.text)
+        Ok(())
+    }
+}

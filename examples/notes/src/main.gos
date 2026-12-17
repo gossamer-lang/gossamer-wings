@@ -1,0 +1,12 @@
+use {notes, std::process, wings, wings::{admin, auth, i18n, media, settings}}
+
+fn main() {
+    let site = settings::load("settings.toml").and_then(|s| notes::app(s))
+    match site {
+        Ok(app) => wings::main(#[app, auth::app(), i18n::app(), media::app(), admin::app(tables: #[notes::admin()])])
+        Err(e) => {
+            eprintln(f"notes: {e}")
+            process::exit(1)
+        }
+    }
+}

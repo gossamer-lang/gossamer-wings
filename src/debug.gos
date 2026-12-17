@@ -1,0 +1,277 @@
+// The pages a site in debug mode shows on a failure: what failed, where (the
+// call stack), the request, and the settings, with secrets masked. A 404 lists
+// the routes the path was checked against. A live site never shows these.
+use {
+    std::{encoding::json, errors, http, html::template, runtime}
+    std::sync::AtomicBool
+    crate::views::{HttpError, Site, html_response}
+}
+
+static TRACING: AtomicBool = AtomicBool::new(false)
+static HOOKED: AtomicBool = AtomicBool::new(false)
+
+/// For a site in debug mode, turns on call stacks for errors views return,
+/// and prints each panic with the call stack where it was raised. Both slow
+/// down every failure, so a live site never turns them on.
+pub fn start() {
+    TRACING.store(true)
+    if HOOKED.compare_exchange(false, true) {
+        runtime::set_panic_hook(record_panic)
+    }
+}
+
+/// The caller's call stack, if `start` has run; "" otherwise.
+pub fn trace() -> String {
+    if TRACING.load() { runtime::backtrace() } else { "" }
+}
+
+fn record_panic(message: String) {
+    eprintln(f"panic: {message}\n{runtime::backtrace()}")
+}
+
+/// The debug page for the panic `p` in a view of `site` handling `r`: its
+/// message, and the call stack where it was raised.
+pub fn panic_page(site: Frozen<Site>, r: http::Request, p: http::Panic) -> http::Response {
+    page(site, r, HttpError { status: 500, message: f"panic: {p.message}", trace: p.backtrace })
+}
+
+const MASK: String = "********"
+
+// Headers whose values give access to an account or a session.
+const SECRET_HEADERS: [String; 4] = ["cookie", "authorization", "proxy-authorization", "x-csrf-token"]
+
+// Setting names that contain a secret.
+const SECRET_WORDS: [String; 4] = ["key", "password", "secret", "token"]
+
+struct Pair {
+    name: String
+    value: String
+}
+
+struct RouteRow {
+    method: String
+    pattern: String
+    name: String
+}
+
+struct Report {
+    status: i64
+    message: String
+    method: String
+    path: String
+    query: String
+    frames: Vec<String>
+    headers: Vec<Pair>
+    settings: Vec<Pair>
+    routes: Vec<RouteRow>
+}
+
+/// The debug page for `err` in response to `r`: HTML for a browser, plain
+/// text for other clients.
+pub fn page(site: Frozen<Site>, r: http::Request, err: HttpError) -> http::Response {
+    let report = Report {
+        status: err.status
+        message: err.message
+        method: r.method
+        path: r.path
+        query: r.query
+        frames: err.trace.lines().map(|l| l.trim()).filter(|l| l != "")
+        headers: r.headers.map(|(name, value)| Pair { name, value: if SECRET_HEADERS.contains(name.to_lowercase()) { MASK } else { value } })
+        settings: settings_of(site)
+        routes: if err.status == 404 { site.urls.table().map(|(method, pattern, name)| RouteRow { method, pattern, name }) } else { #[] }
+    }
+    if r.header_value("accept").contains("text/html") {
+        match html_of(report) {
+            Ok(html) => return html_response(err.status, html)
+            Err(e) => eprintln(f"wings: the debug page: {e}")
+        }
+    }
+    http::Response::text(err.status, text_of(report))
+}
+
+fn html_of(report: Report) -> Result<String, errors::Error> {
+    template::Template::parse(PAGE)?.render(json::to_value(report)?)
+}
+
+fn text_of(report: Report) -> String {
+    let mut out = f"{report.status} {report.message}\n\n{report.method} {report.path}"
+    if report.query != "" { out += f"?{report.query}" }
+    out += "\n"
+    if !report.frames.is_empty() {
+        out += "\nTraceback, outermost call first:\n"
+        for frame in report.frames { out += f"  {frame}\n" }
+    }
+    if !report.routes.is_empty() {
+        out += "\nThe path was tried against these routes, in order:\n"
+        for row in report.routes { out += f"  {row.method:<7} {row.pattern:<40} {row.name}\n" }
+    }
+    out += "\nYou see this because [server] debug is true; a live site answers with its error page.\n"
+    out
+}
+
+// Every setting as `[section] key`, with the value of each secret masked.
+fn settings_of(site: Frozen<Site>) -> Vec<Pair> {
+    let mut out: Vec<Pair> = #[]
+    let Ok(all) = json::to_value(site.settings) else {
+        return out
+    }
+    for (section, table) in json::entries(all).unwrap_or(#[]) {
+        for (key, value) in json::entries(table).unwrap_or(#[]) {
+            let secret = SECRET_WORDS.iter().any(|w| key.contains(w)) && json::encode(value).unwrap_or("") != "\"\""
+            out.push(Pair { name: f"[{section}] {key}", value: if secret { MASK } else { json::encode(value).unwrap_or("") } })
+        }
+    }
+    out
+}
+
+const PAGE: String = """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>{{.status}} {{.message}}</title>
+<style>
+body { font: 14px/1.45 system-ui, sans-serif; margin: 0; color: #14171c; }
+header { background: #3b6fb6; color: #fff; padding: 1.2em 2em; }
+header h1 { margin: 0 0 .3em; font-size: 1.5em; }
+header p { margin: 0; font-family: ui-monospace, monospace; white-space: pre-wrap; }
+section { padding: .6em 2em; border-bottom: 1px solid #dde3ea; }
+h2 { font-size: 1.1em; }
+ol, table { font-family: ui-monospace, monospace; font-size: 13px; }
+li { padding: .15em 0; }
+table { border-collapse: collapse; }
+td, th { text-align: left; vertical-align: top; padding: .2em 1.2em .2em 0; }
+footer { padding: 1em 2em; color: #6b7480; }
+</style>
+</head>
+<body>
+<header>
+<h1>{{.status}} at {{.path}}</h1>
+<p>{{.message}}</p>
+</header>
+{{if .frames}}<section>
+<h2>Traceback, outermost call first</h2>
+<ol>{{range .frames}}<li>{{.}}</li>{{end}}</ol>
+</section>{{end}}
+{{if .routes}}<section>
+<h2>The path was tried against these routes, in order</h2>
+<table>{{range .routes}}<tr><td>{{.method}}</td><td>{{.pattern}}</td><td>{{.name}}</td></tr>{{end}}</table>
+</section>{{end}}
+<section>
+<h2>Request</h2>
+<table>
+<tr><th>Method</th><td>{{.method}}</td></tr>
+<tr><th>Path</th><td>{{.path}}</td></tr>
+<tr><th>Query</th><td>{{.query}}</td></tr>
+{{range .headers}}<tr><th>{{.name}}</th><td>{{.value}}</td></tr>{{end}}
+</table>
+</section>
+<section>
+<h2>Settings</h2>
+<table>{{range .settings}}<tr><th>{{.name}}</th><td>{{.value}}</td></tr>{{end}}</table>
+</section>
+<footer>You see this page because <code>[server] debug</code> is true. A live site answers with its error page instead.</footer>
+</body>
+</html>
+"""
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, http}
+        crate::{App, test, urls}
+        crate::views::{Ctx, HttpError}
+    }
+
+    fn failing_lookup() -> Result<i64, errors::Error> {
+        Err(errors::new("the ledger is closed"))
+    }
+
+    fn report(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        let total = failing_lookup()?
+        Ok(http::Response::text(200, f"{total}"))
+    }
+
+    fn site(settings: String) -> Result<test::Client, errors::Error> {
+        test::client(#[App { name: "books", urls: #[urls::get("report", report, name: "books-report")] }], settings)
+    }
+
+    fn get(c: &mut test::Client, path: String, accept: String) -> http::Response {
+        c.request(http::Request { method: "GET", path, query: "", headers: #[("Accept", accept), ("Cookie", "wings_session=abc123")], body: "" })
+    }
+
+    #[test]
+    fn a_failure_in_debug_mode_shows_where_it_happened() -> Result<(), errors::Error> {
+        let mut c = site("[secret]\nkey = \"a-key-nobody-may-read-a-key-nobody-may-read\"\n")?
+        let page = get(&mut c, "/report", "text/html")
+        assert_eq(page.status, 500)
+        assert(page.body.contains("the ledger is closed"), page.body)
+        assert(page.body.contains("Traceback"), page.body)
+        assert(page.body.contains("debug.gos:192"), "the stack names the line the view failed at")
+        assert(!page.body.contains("a-key-nobody-may-read"), "the secret key is masked")
+        assert(!page.body.contains("abc123"), "the session cookie is masked")
+        let text = get(&mut c, "/report", "*/*")
+        assert(text.body.starts_with("500 the ledger is closed"), text.body)
+        assert(text.body.contains("Traceback"), text.body)
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_page_in_debug_mode_lists_the_routes() -> Result<(), errors::Error> {
+        let mut c = site("")?
+        let page = get(&mut c, "/nowhere", "text/plain")
+        assert_eq(page.status, 404)
+        assert(page.body.contains("/report") && page.body.contains("books-report"), page.body)
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_site_shows_no_details() -> Result<(), errors::Error> {
+        let mut s = crate::settings::parse("", {})?
+        s.server.debug = false
+        let site = crate::site(s, #[App { name: "books", urls: #[urls::get("report", report)] }])?
+        let page = crate::dispatch(site, http::Request { method: "GET", path: "/report", query: "", headers: #[("Accept", "text/html")], body: "" })
+        assert_eq((page.status, page.body), (500, "500 internal server error"))
+        Ok(())
+    }
+
+    fn exploding(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        panic("the vault is empty")
+    }
+
+    fn serve_vault(server: http::Server, debug: bool) -> Result<(), errors::Error> {
+        let mut settings = crate::settings::parse("", {})?
+        settings.server.debug = debug
+        let site = crate::site(settings, #[App { name: "vault", urls: #[urls::get("open", exploding)] }])?
+        crate::serve_handler(server, crate::handler(site), #[])
+    }
+
+    // The response to `path` from a site served over a socket, in debug mode
+    // or not.
+    fn served(debug: bool, path: String) -> Result<(i64, String), errors::Error> {
+        let server = http::Server::new()
+        server.listen("127.0.0.1:0")?
+        let base = server.addr()
+        let mut answer: Result<(i64, String), errors::Error> = Ok((0, ""))
+        cohort {
+            let serving = spawn(|| serve_vault(server, debug))
+            answer = http::get(f"http://{base}{path}", #[("Accept", "text/plain")]).map(|r| (r.status, r.body))
+            server.shutdown(1000)
+            let _ = serving.join()
+        }?
+        answer
+    }
+
+    #[test]
+    fn a_panic_in_debug_mode_shows_where_it_happened() -> Result<(), errors::Error> {
+        let status, body = served(true, "/open")?
+        assert_eq(status, 500)
+        assert(body.starts_with("500 panic: the vault is empty"), body)
+        assert(body.contains("Traceback") && body.contains("exploding"), body)
+        let live_status, live_body = served(false, "/open")?
+        assert_eq(live_status, 500)
+        assert(!live_body.contains("vault"), live_body)
+        Ok(())
+    }
+}

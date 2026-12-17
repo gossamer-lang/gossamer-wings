@@ -1,0 +1,15 @@
+{{/* extends "auth/base.html" */}}
+{{define "title"}}Reset your password{{end}}
+{{define "content"}}
+<h1>Reset your password</h1>
+{{if .sent}}
+<p>If an account uses that address, we sent it a link to choose a new password.</p>
+{{else}}
+{{if .error}}<p class="error">{{.error}}</p>{{end}}
+<form method="post">
+<input type="hidden" name="{{.csrf_field}}" value="{{.csrf_token}}">
+<label>Email <input type="email" name="email" value="{{.form.values.email}}" autocomplete="email" required></label>
+<button type="submit">Send the link</button>
+</form>
+{{end}}
+{{end}}

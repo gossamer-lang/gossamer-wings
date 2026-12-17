@@ -1,0 +1,78 @@
+// The site as a visitor uses it. `gos test` runs it on terndb;
+// `gos test --features postgres` runs it on the PostgreSQL database
+// `WINGS_TEST_POSTGRES_URL` names.
+use {
+    std::errors
+    notes
+    wings::{admin, auth, i18n, media, settings, test}
+}
+
+fn visitor() -> Result<test::Client, errors::Error> {
+    let languages = "[i18n]\nlocales = [\"en\", \"de\"]\n"
+    let app = notes::app(settings::parse(languages, {})?)?
+    let mut c = test::client(#[app, auth::app(), i18n::app(), media::app(), admin::app(tables: #[notes::admin()])], languages)?
+    let mut db = c.db()?
+    auth::create_user(&mut db, "ada", "ada@example.com", "correct horse battery")?
+    auth::create_user(&mut db, "bob", "bob@example.com", "battery horse correct")?
+    Ok(c)
+}
+
+fn sign_in(c: &mut test::Client, name: String, password: String) {
+    c.get("/accounts/login/")
+    assert_eq(c.post("/accounts/login/", #[("login", name), ("password", password)]).status, 303)
+}
+
+#[test]
+fn a_note_is_written_read_and_deleted_by_its_author() -> Result<(), errors::Error> {
+    let mut c = visitor()?
+    assert(c.get("/").body.contains("Nobody has written a note yet."))
+    sign_in(&mut c, "ada", "correct horse battery")
+    let refused = c.post("/", #[("title", " "), ("body", "kept")])
+    assert(refused.body.contains("A note needs a title.") && refused.body.contains("kept"), refused.body)
+    let saved = c.post("/", #[("title", "First <one>"), ("body", "*Hi* <script>")])
+    let url = test::location(saved)
+    assert_eq(saved.status, 303)
+    let page = c.get(url).body
+    assert(page.contains("<h1>First &lt;one&gt;</h1>") && page.contains("<p><em>Hi</em> &lt;script&gt;</p>"), page)
+    assert(c.get("/").body.contains("First &lt;one&gt;"))
+    assert(c.get("/feed.xml").body.contains("<title>First &lt;one&gt;</title>"))
+
+    let mut other = c
+    c.post("/accounts/logout/", #[])
+    sign_in(&mut other, "bob", "battery horse correct")
+    assert_eq(other.post(url + "delete/", #[]).status, 403, "only its author deletes a note")
+    sign_in(&mut c, "ada", "correct horse battery")
+    assert_eq(c.post(url + "delete/", #[]).status, 303)
+    assert_eq(c.get(url).status, 404)
+    Ok(())
+}
+
+#[test]
+fn a_visitor_reads_the_site_in_german() -> Result<(), errors::Error> {
+    let mut c = visitor()?
+    c.post("/locale/", #[("locale", "de")])
+    assert(c.get("/").body.contains("Noch hat niemand eine Notiz geschrieben."))
+    assert(c.get("/about/").body.contains("<h1>About these notes</h1>"))
+    Ok(())
+}
+
+#[test]
+fn the_notes_are_paged_listed_for_search_engines_and_kept_by_staff() -> Result<(), errors::Error> {
+    let mut c = visitor()?
+    let mut db = c.db()?
+    let _ = auth::create_user(&mut db, "root", "root@example.com", "a long root password", is_superuser: true)?
+    sign_in(&mut c, "ada", "correct horse battery")
+    for i in 1..=21 {
+        assert_eq(c.post("/", #[("title", f"Note {i}")]).status, 303)
+    }
+    let first = c.get("/").body
+    assert(first.contains("Note 21") && !first.contains(">Note 1<") && first.contains("/?page=2"), first)
+    assert(c.get("/?page=2").body.contains(">Note 1<"))
+    let map = c.get("/sitemap.xml").body
+    assert(map.contains("<loc>http://testserver/about/</loc>") && map.contains("/notes/21/</loc><lastmod>"), map)
+    c.post("/accounts/logout/", #[])
+    sign_in(&mut c, "root", "a long root password")
+    let listed = c.get("/admin/notes/?q=note 2")
+    assert(listed.status == 200 && listed.body.contains("Note 21") && !listed.body.contains(">Note 3<"), listed.body)
+    Ok(())
+}

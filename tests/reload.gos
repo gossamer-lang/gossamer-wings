@@ -1,0 +1,87 @@
+// What a site leaves in memory once its server stops, read from the leak
+// ledger a native program prints as it exits.
+
+use {
+    std::{env, errors, fs, path}
+    std::process::{Command, Stdio}
+}
+
+/// Serves a site of 200 named routes as often as its second argument says, in
+/// debug mode when its first is `debug`.
+const PROGRAM: String = """
+use {
+    std::{env, errors, http}
+    wings::{App, Ctx, HttpError, settings, urls}
+}
+
+fn page(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+    Ok(http::Response::text(200, "ok"))
+}
+
+fn serve_pages(server: http::Server, s: settings::Settings) -> Result<(), errors::Error> {
+    let app = App { name: "pages", urls: (0..200).map(|i| urls::get(f"page/{i}", page, name: f"page-{i}")).collect() }
+    wings::serve_handler(server, wings::handler(wings::site(s, #[app])?), #[])
+}
+
+fn serve_once(debug: bool) -> Result<(), errors::Error> {
+    let s = settings::Settings { server: settings::Server { debug } }
+    let server = wings::server(s)
+    server.listen("127.0.0.1:0")?
+    let addr = server.addr()
+    cohort {
+        let serving = spawn(|| serve_pages(server, s))
+        assert_eq(http::get(f"http://{addr}/page/7", #[])?.body, "ok")
+        server.shutdown(1000)
+        serving.join()??
+    }
+}
+
+fn main() -> Result<(), errors::Error> {
+    let args = env::args()
+    for _ in 0..args[1].to_i64().unwrap_or(0) {
+        serve_once(args[0] == "debug")?
+    }
+    Ok(())
+}
+"""
+
+/// How many strings are live as `program` exits, run in `mode` for `times`.
+fn live_strings(program: String, mode: String, times: i64) -> Result<i64, errors::Error> {
+    let out = Command::new(program).args(#[mode, f"{times}"]).env("GOS_LEAK_LEDGER", "1").output()?
+    assert_eq(out.code, 0, out.stderr)
+    for word in out.stderr.split_whitespace() {
+        if let Some(count) = word.strip_prefix("str=") {
+            return count.to_i64().ok_or_else(|| errors::new(f"no count in {word}"))
+        }
+    }
+    Err(errors::new(f"no leak ledger in: {out.stderr}"))
+}
+
+#[test]
+fn a_stopped_debug_site_leaves_nothing_in_memory() -> Result<(), errors::Error> {
+    let checkout = env::current_dir()?
+    let dir = fs::TempDir::new("wings-reload")?
+    let root = dir.path()
+    fs::create_dir_all(path::join(root, "src"))?
+    fs::write(path::join(root, "project.toml"), f"""
+    [project]
+    id = "example.com/reload"
+    version = "0.1.0"
+
+    [dependencies]
+    "github.com/gossamer-lang/gossamer-wings" = {{ path = '{checkout}' }}
+    """.bytes())?
+    fs::write(path::join(root, "src/main.gos"), PROGRAM.bytes())?
+    // The toolchain running this test, which `gos` names in `GOS`.
+    let gos = env::var("GOS").unwrap_or("gos")
+    assert_eq(Command::new(gos).args(#["fetch"]).dir(root).status()?, 0, "gos fetch")
+    let built = Command::new(gos).args(#["build", "--out-dir", path::join(root, "out"), "."]).dir(root).stdout(Stdio::Piped).stderr(Stdio::Piped).output()?
+    assert_eq(built.code, 0, built.stderr)
+    let program = path::join(root, "out/reload")
+
+    let unserved = live_strings(program, "debug", 0)?
+    assert_eq(live_strings(program, "debug", 3)?, unserved)
+    // A site served for good keeps its routes, so the count does see them.
+    assert(live_strings(program, "production", 3)? > unserved + 200)
+    Ok(())
+}

@@ -1,0 +1,140 @@
+// What `wings build` produces: a folder to copy to a server, with the site's
+// program, the folders it reads at run time, and its settings prepared for
+// production.
+use std::{encoding::{json, toml}, errors, fs, path}
+
+/// The folders, relative to the project, that a site with these apps reads
+/// at run time: its templates, its static files, and the apps'
+/// `App::folders`. A folder outside the project cannot be copied with it, so
+/// it is an error.
+pub fn folders(named: Vec<String>) -> Result<Vec<String>, errors::Error> {
+    let mut out: Vec<String> = #[]
+    for name in named {
+        let folder = path::normalize(name)
+        if path::is_absolute(folder) || folder == ".." || folder.starts_with("../") {
+            return Err(errors::new(f"{name} is outside the project, so it cannot be packed with it"))
+        }
+        if fs::exists(folder) && !out.contains(folder) { out.push(folder) }
+    }
+    Ok(out)
+}
+
+/// `text`, a project's `settings.toml`, prepared for production: debug mode
+/// off and no secret key, which the server gets from `GOSWINGS_SECRET_KEY`.
+/// Everything else, including comments, stays as written.
+pub fn production_settings(text: String) -> Result<String, errors::Error> {
+    let mut section = ""
+    let mut lines: Vec<String> = #[]
+    for line in text.lines() {
+        let bare = line.split("#")[0].trim()
+        if bare.starts_with("[") { section = bare.trim_matches("[] ") }
+        let key = bare.split("=")[0].trim()
+        if section == "server" && key == "debug" {
+            lines.push("debug = false")
+        } else if section == "secret" && key == "key" {
+            lines.push("# key: set GOSWINGS_SECRET_KEY to a long random string")
+        } else {
+            lines.push(line)
+        }
+    }
+    let out = lines.join("\n") + "\n"
+    // TOML has other ways to write a key (`server.debug = true`, an inline
+    // table), so the result is parsed again to check it.
+    let doc = toml::parse(out).map_err(|e| errors::wrap(e, "settings.toml"))?
+    if setting(doc, "server", "debug").and_then(|v| json::as_bool(v)).unwrap_or(false) {
+        return Err(errors::new("settings.toml turns debug mode on in a way wings build cannot turn off; write it as `debug = true` under [server]"))
+    }
+    if setting(doc, "secret", "key").and_then(|v| json::as_str(v)).unwrap_or("") != "" {
+        return Err(errors::new("settings.toml names the secret key in a way wings build cannot leave out; write it as `key = \"...\"` under [secret]"))
+    }
+    Ok(out)
+}
+
+fn setting(doc: json::Value, section: String, key: String) -> Option<json::Value> {
+    json::get(json::get(doc, section)?, key)
+}
+
+/// A project's name and version, from its `project.toml`.
+pub fn project_name(text: String) -> Result<(String, String), errors::Error> {
+    let project = json::get(toml::parse(text)?, "project").unwrap_or(json::Value::object())
+    let word = |key: String| json::get(project, key).and_then(|v| json::as_str(v)).unwrap_or("")
+    let name = word("id").split("/").last().unwrap_or("")
+    if name == "" || word("version") == "" { return Err(errors::new("project.toml has no [project] id and version")) }
+    Ok((name, word("version")))
+}
+
+/// The project feature that builds it for the database `driver` named in
+/// `[database] driver`: the feature with that name, if `project` (its
+/// `project.toml`) declares one. Otherwise the project builds as is.
+pub fn database_feature(project: String, driver: String) -> Result<Option<String>, errors::Error> {
+    let declared = json::get(toml::parse(project)?, "features").and_then(|f| json::get(f, driver)).is_some()
+    Ok(if declared { Some(driver) } else { None })
+}
+
+/// Writes the folder `out`, which must not exist, with `program`, `settings`,
+/// and a copy of each of `folders`.
+pub fn pack(out: String, program: String, settings: String, folders: Vec<String>) -> Result<(), errors::Error> {
+    if fs::exists(out) { return Err(errors::new(f"{out} already exists")) }
+    fs::create_dir_all(out)?
+    // Copying a file keeps its permissions, so the program stays executable.
+    fs::copy(program, path::join(out, path::file_name(program).unwrap_or("")))?
+    fs::write(path::join(out, "settings.toml"), settings.bytes())?
+    for folder in folders {
+        let to = path::join(out, folder)
+        if let Some(parent) = path::parent(to) { fs::create_dir_all(parent)? }
+        fs::copy_dir(folder, to)?
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, fs, path}
+        super::{database_feature, folders, pack, production_settings, project_name}
+    }
+
+    #[test]
+    fn production_has_no_debug_mode_and_no_key() -> Result<(), errors::Error> {
+        let text = "# My site\n[server]\naddr = \"0.0.0.0:80\" # all\ndebug = true # dev\n\n[secret]\nkey = \"abc#def\"\n\n[blog]\nkey = \"kept\"\ndebug = true\n"
+        assert_eq(production_settings(text)?, "# My site\n[server]\naddr = \"0.0.0.0:80\" # all\ndebug = false\n\n[secret]\n# key: set GOSWINGS_SECRET_KEY to a long random string\n\n[blog]\nkey = \"kept\"\ndebug = true\n")
+        for hidden in ["server.debug = true\n", "server = { debug = true }\n", "secret.key = \"abc\"\n", "[\"secret\"]\nkey = \"abc\"\n"] {
+            match production_settings(hidden) {
+                Ok(made) => assert(!made.contains("abc") && !made.contains("true"), made)
+                Err(_) => assert(true)
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_database_s_feature_is_the_one_the_project_declares() -> Result<(), errors::Error> {
+        let project = "[project]\nid = \"e.com/x\"\n[features]\npostgres = [\"wings/postgres\"]\n"
+        assert_eq(database_feature(project, "postgres")?, Some("postgres"))
+        assert_eq(database_feature(project, "terndb")?, None)
+        assert_eq(database_feature("[project]\nid = \"e.com/x\"\n", "postgres")?, None)
+        Ok(())
+    }
+
+    #[test]
+    fn only_folders_of_the_project_are_packed() {
+        assert_eq(folders(#["src", "./src", "no-such-folder"]).ok(), Some(#["src"]))
+        assert(folders(#["/etc"]).is_err())
+        assert(folders(#["src/../../other"]).is_err())
+    }
+
+    #[test]
+    fn a_package_holds_the_program_its_settings_and_its_folders() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-deploy")?
+        let program = path::join(dir.path(), "site")
+        fs::write(program, "program".bytes())?
+        let out = path::join(dir.path(), "dist/site-1.0.0")
+        pack(out, program, "[server]\n", #["src/templates"])?
+        assert_eq(fs::read_to_string(path::join(out, "site"))?, "program")
+        assert_eq(fs::read_to_string(path::join(out, "settings.toml"))?, "[server]\n")
+        assert(fs::exists(path::join(out, "src/templates/auth")))
+        assert(pack(out, program, "", #[]).is_err(), "a package is never written over")
+        assert_eq(project_name("[project]\nid = \"example.com/site\"\nversion = \"1.0.0\"\n")?, ("site", "1.0.0"))
+        Ok(())
+    }
+}

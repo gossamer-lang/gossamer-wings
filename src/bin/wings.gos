@@ -1,0 +1,328 @@
+// The `wings` command.
+//
+//   wings new <name> [--wings <path>]   a new project in the folder <name>
+//   wings startapp <name>               an app in src/<name> of this project
+//   wings run | migrate | routes | check | createsuperuser | agent-key
+//                                       builds the project's program and runs
+//                                       it with that command
+//   wings build                         the site as a folder to copy to a server
+//   wings mcp                           the development MCP server, on stdio
+//
+// A project's commands need its apps, so they run in the project's program,
+// which passes the apps to `wings::main`.
+
+use {
+    std::{env, errors, fs, path, process}
+    std::encoding::json
+    std::process::{Command, Stdio}
+    web::mcp
+    wings
+    wings::{deploy, scaffold, settings}
+}
+
+fn main() {
+    let args = env::args()
+    let Some(command) = args.first() else {
+        usage()
+        process::exit(2)
+    }
+    let rest = args[1..].to_vec()
+    let outcome = match command {
+        "new" => new_project(rest)
+        "startapp" => start_app(rest)
+        "mcp" => serve_mcp(rest)
+        "build" => build(rest)
+        "run" | "migrate" | "routes" | "check" | "createsuperuser" | "clearcache" => in_project(command, rest)
+        "agent-key" => in_project_with(command, rest)
+        "version" | "--version" => {
+            println(f"wings {wings::VERSION}")
+            Ok(())
+        }
+        "help" | "-h" | "--help" => {
+            usage()
+            if fs::exists("project.toml") { in_project_with("commands", #[]) } else { Ok(()) }
+        }
+        _ => app_command(command, rest)
+    }
+    if let Err(e) = outcome {
+        eprintln(f"wings {command}: {e}")
+        process::exit(1)
+    }
+}
+
+fn usage() {
+    println("""
+    usage: wings <command>
+
+      new <name> [--wings <path>]   create a project in the folder <name>
+      startapp <name>               add an app to this project, in src/<name>
+      run                           serve the site
+      migrate                       apply the migrations that have not run
+      routes                        list the URL table
+      check                         load the settings, routes, database, and templates
+      createsuperuser               create a user who holds every permission (wings::auth)
+      clearcache                    empty the cache ([cache])
+      agent-key <user> [name]       issue an API key agents reach the site with (wings::auth)
+      build [--target <triple>] [--features <list>]
+                                    build the site for a server, in dist/
+      mcp                           serve the development tools to an agent over stdio
+      <command> [args]              a command one of the project's apps adds
+    """)
+}
+
+/// Runs a command added by one of the project's apps. If no app adds that
+/// command, the project's program lists the available ones.
+fn app_command(command: String, rest: Vec<String>) -> Result<(), errors::Error> {
+    if !fs::exists("project.toml") {
+        return Err(errors::new(f"unknown command {command}"))
+    }
+    in_project_with(command, rest)
+}
+
+/// Builds and runs the project's program with `command`, in this folder.
+fn in_project(command: String, rest: Vec<String>) -> Result<(), errors::Error> {
+    if !rest.is_empty() {
+        return Err(errors::new(f"{command} takes no arguments"))
+    }
+    in_project_with(command, rest)
+}
+
+/// Builds and runs the project's program with `command` and its arguments,
+/// in this folder.
+fn in_project_with(command: String, rest: Vec<String>) -> Result<(), errors::Error> {
+    if !fs::exists("project.toml") {
+        return Err(errors::new("no project.toml here; run it in a project's folder"))
+    }
+    let mut args = #["run"]
+    args.extend(feature_flags()?)
+    args.extend(#[".", command])
+    args.extend(rest)
+    let status = process::run_inherit(toolchain(), args)?
+    if status != 0 {
+        process::exit(status)
+    }
+    Ok(())
+}
+
+/// The build flags for the database named in `settings.toml` (or
+/// `GOSWINGS_DATABASE_DRIVER`), so changing that setting is all it takes to
+/// switch databases.
+fn feature_flags() -> Result<Vec<String>, errors::Error> {
+    let driver = settings::load("settings.toml")?.database.driver
+    Ok(match deploy::database_feature(fs::read_to_string("project.toml")?, driver)? {
+        Some(feature) => #["--features", feature]
+        None => #[]
+    })
+}
+
+/// The dependency entry a new project uses for Wings: a path to a checkout if
+/// one is given, otherwise the published package.
+fn wings_dependency(checkout: Option<String>) -> Result<String, errors::Error> {
+    match checkout {
+        Some(dir) => {
+            let full = fs::canonicalize(dir)?
+            if !fs::exists(path::join(full, "project.toml")) {
+                return Err(errors::new(f"{full} is not a Wings checkout: it has no project.toml"))
+            }
+            Ok(f"{{ path = \"{full}\" }}")
+        }
+        None => Ok(f"{{ git = \"https://github.com/gossamer-lang/gossamer-wings\", tag = \"v{wings::VERSION}\" }}")
+    }
+}
+
+fn checkout_flag(rest: Vec<String>) -> Result<Option<String>, errors::Error> {
+    match rest {
+        [] => Ok(env::var("GOSWINGS_CHECKOUT"))
+        ["--wings", dir] => Ok(Some(dir))
+        _ => Err(errors::new("expected `wings new <name> [--wings <path>]`"))
+    }
+}
+
+fn new_project(args: Vec<String>) -> Result<(), errors::Error> {
+    let Some(name) = args.first() else {
+        return Err(errors::new("expected `wings new <name>`"))
+    }
+    let dependency = wings_dependency(checkout_flag(args[1..].to_vec())?)?
+    scaffold::new_project(name, name, dependency)?
+    // Wings and its libraries are git dependencies, which `gos` fetches only
+    // when asked.
+    let fetched = Command::new(toolchain()).args(#["fetch"]).dir(name).status()?
+    if fetched != 0 {
+        return Err(errors::new(f"created {name}, but fetching its dependencies failed; run `gos fetch` in it"))
+    }
+    println(f"wings: created {name}; then: cd {name} && wings run")
+    Ok(())
+}
+
+fn start_app(args: Vec<String>) -> Result<(), errors::Error> {
+    let [name] = args else {
+        return Err(errors::new("expected `wings startapp <name>`"))
+    }
+    if !fs::exists("project.toml") {
+        return Err(errors::new("no project.toml here; run it in a project's folder"))
+    }
+    if scaffold::start_app(".", name)? {
+        println(f"wings: created src/{name} and added {name}::app() to src/main.gos")
+    } else {
+        println(f"wings: created src/{name}; add {name}::app() to the apps in src/main.gos")
+    }
+    Ok(())
+}
+
+/// Builds the project's program in release mode and packages it, with its
+/// production settings and the folders it reads, in `dist/<name>-<version>`.
+fn build(args: Vec<String>) -> Result<(), errors::Error> {
+    if !fs::exists("project.toml") {
+        return Err(errors::new("no project.toml here; run it in a project's folder"))
+    }
+    let mut target = ""
+    let mut features = ""
+    let mut rest = args
+    while !rest.is_empty() {
+        match rest {
+            ["--target", value, ..] => target = value
+            ["--features", value, ..] => features = value
+            _ => return Err(errors::new("expected `wings build [--target <triple>] [--features <list>]`"))
+        }
+        rest = rest[2..].to_vec()
+    }
+    let name, version = deploy::project_name(fs::read_to_string("project.toml")?)?
+    let out = path::join("dist", if target == "" { f"{name}-{version}" } else { f"{name}-{version}-{target}" })
+    if fs::exists(out) {
+        return Err(errors::new(f"{out} already exists; remove it or change the version in project.toml"))
+    }
+    let settings = deploy::production_settings(if fs::exists("settings.toml") { fs::read_to_string("settings.toml")? } else { "" })?
+    let code, listed, err = project_program(#["folders"], "")?
+    if code != 0 { return Err(errors::new(err.trim())) }
+    let folders = json::decode::<Vec<String>>(last_line(listed))?
+
+    let made = fs::TempDir::new("wings-build")?
+    let mut options = #["build", "--release", "--out-dir", made.path()]
+    if target != "" { options.extend(#["--target", target]) }
+    let mut wanted = features.split(",").filter(|f| f != "")
+    for flag in feature_flags()? { if flag != "--features" && !wanted.contains(flag) { wanted.push(flag) } }
+    if !wanted.is_empty() { options.extend(#["--features", wanted.join(",")]) }
+    options.push(".")
+    if process::run_inherit(toolchain(), options)? != 0 { return Err(errors::new("the project did not build")) }
+    let Some(program) = [name, name + ".exe"].iter().map(|file| path::join(made.path(), file)).find(|file| fs::exists(file)) else {
+        return Err(errors::new(f"gos built no program named {name}"))
+    }
+    deploy::pack(out, program, settings, folders)?
+    println(f"wings: built {out}")
+    println(f"wings: on the server, set GOSWINGS_SECRET_KEY and GOSWINGS_SERVER_ADDR, then run ./{path::file_name(program).unwrap_or(name)} migrate and ./{path::file_name(program).unwrap_or(name)} run in that folder")
+    Ok(())
+}
+
+const INSTRUCTIONS: String = """
+The development tools of the Gossamer Wings project in this folder. Read the
+resource wings://skill-card before writing code. Each tool rebuilds the
+project's program, so it answers from the files on disk; a compile error is
+the tool's error. The tools need [server] debug = true in settings.toml.
+"""
+
+/// Serves the development tools for the project in this folder on stdio.
+/// Every project tool runs in the project's program, rebuilt for each request,
+/// so an agent always sees its latest edits.
+fn serve_mcp(rest: Vec<String>) -> Result<(), errors::Error> {
+    if !rest.is_empty() {
+        return Err(errors::new("mcp takes no arguments"))
+    }
+    if !fs::exists("project.toml") {
+        return Err(errors::new("no project.toml here; run it in a project's folder"))
+    }
+    let server = mcp::Server {
+        name: "wings"
+        version: wings::VERSION
+        instructions: INSTRUCTIONS
+        tools: #[mcp::Tool {
+            name: "wings_startapp"
+            description: "Adds an app named `name` in src/<name> and lists it in src/main.gos."
+            input_schema: json::parse("""{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}""")?
+            run: startapp_tool
+        }]
+        resources: #[
+            mcp::Resource { uri: "wings://skill-card", name: "Gossamer Wings skill card", mime_type: "text/markdown", text: wings::SKILL_CARD }
+            mcp::Resource { uri: "wings://settings-reference", name: "Wings settings", mime_type: "text/markdown", text: settings::reference() }
+        ]
+        dynamic: Some(mcp::Dynamic { list: project_tools, call: project_call })
+    }
+    server.serve_stdio()
+}
+
+fn startapp_tool(args: json::Value) -> mcp::ToolResult {
+    let name = json::get(args, "name").and_then(|n| json::as_str(n)).unwrap_or("")
+    match scaffold::start_app(".", name) {
+        Ok(true) => mcp::ToolResult { text: f"created src/{name} and added {name}::app() to src/main.gos" }
+        Ok(false) => mcp::ToolResult { text: f"created src/{name}; add {name}::app() to the apps in src/main.gos" }
+        Err(e) => mcp::ToolResult { text: f"{e}", is_error: true }
+    }
+}
+
+// The `gos` running this command, from the `GOS` variable `gos` sets, so a
+// project is built with the same toolchain that built `wings`, not whichever
+// `gos` is first on the path.
+fn toolchain() -> String {
+    env::var("GOS").unwrap_or("gos")
+}
+
+// Runs the project's program with `args` and `input` on stdin, and returns its
+// exit code, stdout, and stderr. Both streams are read at the same time, so a
+// long error message never blocks the child.
+fn project_program(args: Vec<String>, input: String) -> Result<(i64, String, String), errors::Error> {
+    let stdin_file = fs::TempFile::new("wings-mcp")?
+    fs::write(stdin_file.path(), input.bytes())?
+    let mut full = #["run"]
+    full.extend(feature_flags()?)
+    full.push(".")
+    full.extend(args)
+    let out = Command::new(toolchain())
+        .args(full)
+        .stdin(Stdio::File(fs::File::open(stdin_file.path())?))
+        .output()?
+    Ok((out.code, out.stdout, out.stderr))
+}
+
+// The last line a program printed, which holds its JSON result.
+fn last_line(text: String) -> String {
+    text.lines().filter(|l| l.trim() != "").last().unwrap_or("")
+}
+
+fn project_tools() -> Result<Vec<mcp::Tool>, errors::Error> {
+    let code, out, err = project_program(#["mcp-list"], "")?
+    if code != 0 {
+        return Err(errors::new(err.trim()))
+    }
+    let listed = json::parse(last_line(out))?
+    Ok(json::as_array(listed).unwrap_or(#[]).map(|t| {
+        let name = json::get(t, "name").and_then(|n| json::as_str(n)).unwrap_or("")
+        mcp::Tool {
+            name
+            description: json::get(t, "description").and_then(|d| json::as_str(d)).unwrap_or("")
+            input_schema: json::get(t, "inputSchema").unwrap_or(json::Value::object())
+            run: |args| project_call(name, args).unwrap_or(mcp::ToolResult { text: f"no tool is named {name}", is_error: true })
+        }
+    }))
+}
+
+fn project_call(name: String, args: json::Value) -> Option<mcp::ToolResult> {
+    let input = json::encode(args).unwrap_or("{}")
+    let outcome = project_program(#["mcp-call", name], input)
+    let Ok((code, out, err)) = outcome else {
+        return Some(mcp::ToolResult { text: f"{outcome.err().map(|e| e.to_string()).unwrap_or("")}", is_error: true })
+    }
+    if code != 0 {
+        if err.contains(f"no tool is named {name}") {
+            return None
+        }
+        return Some(mcp::ToolResult { text: err.trim(), is_error: true })
+    }
+    let Ok(answer) = json::parse(last_line(out)) else {
+        return Some(mcp::ToolResult { text: f"the program answered no result: {out}", is_error: true })
+    }
+    let structured = json::get(answer, "structured").filter(|v| !json::is_null(v))
+    Some(mcp::ToolResult {
+        text: json::get(answer, "text").and_then(|t| json::as_str(t)).unwrap_or("")
+        structured
+        is_error: json::get(answer, "isError").and_then(|e| json::as_bool(e)).unwrap_or(false)
+    })
+}

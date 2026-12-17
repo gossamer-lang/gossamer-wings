@@ -1,0 +1,391 @@
+use std::{encoding::{json, toml}, env, errors, fs, time}
+
+/// The prefix of an environment variable that overrides a setting:
+/// `GOSWINGS_SERVER_ADDR` sets `[server] addr`.
+pub const ENV_PREFIX: String = "GOSWINGS_"
+
+/// The middleware names `[server] middleware` accepts. Each is the
+/// `std::http::middleware` of that name, with these settings:
+/// `security_headers` uses the strict preset, `hsts` one year for this host,
+/// `cors` any origin, and `no_store` sets `Cache-Control: no-store` on every
+/// response.
+pub const MIDDLEWARE: [String; 10] = [
+    "request_id", "logger", "recoverer", "etag", "security_headers", "hsts", "cors", "no_store", "compress_gzip", "safe_defaults"
+]
+
+/// `[server]`: where and how the site is served.
+#[derive(Debug, PartialEq)]
+pub struct Server {
+    pub addr: String = "127.0.0.1:8000"
+    /// Development mode: templates are reloaded on every render, and error
+    /// pages show what failed.
+    pub debug: bool = false
+    /// The largest request body accepted, in bytes.
+    pub max_body_bytes: i64 = 10_485_760
+    /// The middleware every request goes through, outermost first
+    /// (`["request_id", "security_headers"]`); none unless listed. See
+    /// `MIDDLEWARE` for the names.
+    pub middleware: Vec<String> = #[]
+    /// Reverse proxies whose forwarded headers are trusted for the client's
+    /// address and the site's URL: addresses or prefixes (`"10.0.0.0/8"`).
+    pub trusted_proxies: Vec<String> = #[]
+    /// The site's address for links used outside the site: emailed links,
+    /// feeds, and sitemaps (`https://example.com`). If empty, it is taken from
+    /// each request.
+    pub base_url: String = ""
+}
+
+/// `[database]`: the driver, its URL, and how many connections to pool.
+#[derive(Debug, PartialEq)]
+pub struct Database {
+    pub driver: String = "terndb"
+    /// terndb: a folder; postgres: a libpq connection string.
+    pub url: String = "data"
+    pub pool: i64 = 8
+}
+
+/// `[secret]`: the key that signs cookies and tokens.
+#[derive(Debug, PartialEq)]
+pub struct Secret {
+    pub key: String = ""
+}
+
+/// `[tls]`: an HTTPS listener alongside `[server] addr`, serving the same
+/// site. Off unless `addr` is set.
+#[derive(Debug, PartialEq)]
+pub struct Tls {
+    /// Where HTTPS is served: `0.0.0.0:8443`.
+    pub addr: String = ""
+    /// The certificate chain, a PEM file.
+    pub cert: String = ""
+    /// The certificate's private key, a PEM file.
+    pub key: String = ""
+}
+
+/// `[sessions]`: where sessions are stored, and their cookie.
+#[derive(Debug, PartialEq)]
+pub struct Sessions {
+    /// `cookie` stores the whole session in a signed cookie. `database` stores
+    /// it in the `wings_sessions` table (add `wings::sessions::app()`), with
+    /// its id in the cookie, so the server can end a session.
+    pub store: String = "cookie"
+    pub cookie: String = "wings_session"
+    pub max_age_secs: i64 = 1_209_600
+    /// Send session and CSRF cookies over HTTPS only. In debug mode they are
+    /// sent over HTTP too, for a development server.
+    pub secure: bool = true
+}
+
+/// `[csrf]`: the cookie, form field, and header for the CSRF token.
+#[derive(Debug, PartialEq)]
+pub struct Csrf {
+    pub cookie: String = "wings_csrf"
+    pub field: String = "csrf_token"
+    pub header: String = "X-CSRF-Token"
+    /// Origins accepted in addition to the site's host.
+    pub trusted_origins: Vec<String> = #[]
+}
+
+/// `[auth]`: the sign-in pages, and how long a password reset link lasts.
+#[derive(Debug, PartialEq)]
+pub struct Auth {
+    /// Where a visitor who is not signed in is sent by a route that requires a
+    /// user.
+    pub login_url: String = "/accounts/login/"
+    /// Where to go after signing in when the request has no `next`.
+    pub redirect_url: String = "/"
+    pub reset_ttl_secs: i64 = 3600
+    pub password_min_len: i64 = 10
+}
+
+/// `[mail]`: how the site sends email.
+#[derive(Debug, PartialEq)]
+pub struct Mail {
+    /// `console` prints each message, `files` writes it to `dir`, `memory`
+    /// keeps it for tests, and `smtp` sends it.
+    pub backend: String = "console"
+    pub from: String = "webmaster@localhost"
+    pub dir: String = "mail"
+    pub host: String = ""
+    pub port: i64 = 587
+    pub username: String = ""
+    pub password: String = ""
+    /// `starttls`, `implicit` (port 465), or `plain` (a relay on this machine).
+    pub security: String = "starttls"
+}
+
+/// `[agents]`: the production endpoint through which agents call the site's
+/// agent routes and tools, using API keys from `wings agent-key`.
+#[derive(Debug, PartialEq)]
+pub struct Agents {
+    /// Off unless set, so a site only serves agents when its owner enables
+    /// it.
+    pub enabled: bool = false
+    pub url: String = "/agents/mcp"
+    /// The most calls one key can make per minute; above that, the response
+    /// is a 429.
+    pub calls_per_minute: i64 = 60
+}
+
+/// `[i18n]`: the site's languages (see `wings::i18n`).
+#[derive(Debug, PartialEq)]
+pub struct I18n {
+    /// The language used when a visitor accepts none of the site's.
+    pub default: String = "en"
+    /// All of the site's languages, including `default`.
+    pub locales: Vec<String> = #["en"]
+    /// The cookie that stores a visitor's choice.
+    pub cookie: String = "wings_locale"
+}
+
+/// `[cache]`: the cache for pages and values (see `wings::cache`), stored in a
+/// terndb database in a separate folder. Off unless `enabled`.
+#[derive(Debug, PartialEq)]
+pub struct Cache {
+    pub enabled: bool = false
+    pub dir: String = "cache"
+    /// How long an entry lasts, in seconds, when a call gives no time.
+    pub ttl_secs: i64 = 300
+}
+
+/// `[time]`: the time zone the site displays times in (see
+/// `wings::timezone`). Times are stored as absolute moments; the zone is only
+/// used to display and parse them.
+#[derive(Debug, PartialEq)]
+pub struct Time {
+    /// An IANA zone name (`Europe/Paris`) or `UTC`.
+    pub zone: String = "UTC"
+    /// The cookie that stores a visitor's chosen time zone.
+    pub cookie: String = "wings_timezone"
+}
+
+/// `[media]`: where uploaded files are stored, and the size limit for each
+/// kind (see `wings::media`). Requests are also limited by `[server]
+/// max_body_bytes`.
+#[derive(Debug, PartialEq)]
+pub struct Media {
+    /// `folder` stores files in `dir`; `database` stores them in a table.
+    pub store: String = "folder"
+    pub dir: String = "media"
+    pub max_image_bytes: i64 = 5_242_880
+    pub max_audio_bytes: i64 = 52_428_800
+    pub max_video_bytes: i64 = 52_428_800
+    pub max_document_bytes: i64 = 20_971_520
+}
+
+/// `[templates]`: where to look for templates, after each app's folder.
+#[derive(Debug, PartialEq)]
+pub struct Templates {
+    pub dirs: Vec<String> = #["templates"]
+}
+
+/// `[static]`: the URL prefix for static files, and the folders to read them
+/// from, after each app's.
+#[derive(Debug, PartialEq)]
+pub struct Static {
+    pub url: String = "/static/"
+    pub dirs: Vec<String> = #["static"]
+}
+
+/// A site's settings, read from `settings.toml`. Every section and key has a
+/// default, so the file only needs what it changes.
+#[derive(Debug, PartialEq)]
+pub struct Settings {
+    pub server: Server = Server {}
+    pub tls: Tls = Tls {}
+    pub database: Database = Database {}
+    pub secret: Secret = Secret {}
+    pub templates: Templates = Templates {}
+    #[rename("static")]
+    pub statics: Static = Static {}
+    pub sessions: Sessions = Sessions {}
+    pub csrf: Csrf = Csrf {}
+    pub auth: Auth = Auth {}
+    pub mail: Mail = Mail {}
+    pub agents: Agents = Agents {}
+    pub i18n: I18n = I18n {}
+    pub media: Media = Media {}
+    pub time: Time = Time {}
+    pub cache: Cache = Cache {}
+    /// The whole document with environment overrides applied, from which an
+    /// app's section is read.
+    #[skip]
+    pub raw: json::Value = json::Value::Null
+}
+
+/// The settings in `path`, with each `GOSWINGS_<SECTION>_<KEY>` environment
+/// variable overriding its key. A missing file means all defaults.
+pub fn load(path: String) -> Result<Settings, errors::Error> {
+    let text = if fs::exists(path) { fs::read_to_string(path)? } else { "" }
+    parse(text, env::vars())
+}
+
+/// The settings in `text`, with the overrides in `vars`.
+pub fn parse(text: String, vars: Map<String, String>) -> Result<Settings, errors::Error> {
+    let mut doc = toml::parse(text).map_err(|e| errors::wrap(e, "settings.toml"))?
+    let defaults = json::to_value::<Settings>(Settings {})?
+    for (name, value) in vars {
+        if let Some(rest) = name.strip_prefix(ENV_PREFIX) {
+            doc = apply(doc, defaults, rest.to_lowercase(), value)?
+        }
+    }
+    let mut settings = json::from_value::<Settings>(doc).map_err(|e| errors::wrap(e, "settings.toml"))?
+    for name in settings.server.middleware {
+        if !MIDDLEWARE.contains(name) {
+            return Err(errors::new(f"settings.toml: [server] middleware: no middleware is named `{name}`; the names are {MIDDLEWARE.join(", ")}"))
+        }
+    }
+    if !#["cookie", "database"].contains(settings.sessions.store) {
+        return Err(errors::new(f"settings.toml: [sessions] store is `{settings.sessions.store}`; it is cookie or database"))
+    }
+    if !settings.i18n.locales.contains(settings.i18n.default) {
+        return Err(errors::new(f"settings.toml: [i18n] default is `{settings.i18n.default}`, which locales does not list"))
+    }
+    if !#["folder", "database"].contains(settings.media.store) {
+        return Err(errors::new(f"settings.toml: [media] store is `{settings.media.store}`; it is folder or database"))
+    }
+    if let Err(e) = time::Location::lookup(settings.time.zone) {
+        return Err(errors::wrap(e, f"settings.toml: [time] zone `{settings.time.zone}` is no time zone this machine knows"))
+    }
+    if !#["console", "files", "memory", "smtp"].contains(settings.mail.backend) {
+        return Err(errors::new(f"settings.toml: [mail] backend is `{settings.mail.backend}`; it is console, files, memory, or smtp"))
+    }
+    if !#["starttls", "implicit", "plain"].contains(settings.mail.security) {
+        return Err(errors::new(f"settings.toml: [mail] security is `{settings.mail.security}`; it is starttls, implicit, or plain"))
+    }
+    settings.raw = doc
+    Ok(settings)
+}
+
+/// `doc` with the key `section_key` (`server_addr`) set to `value`, parsed as
+/// the key's existing type, or as text for a key not in the file.
+fn apply(doc: json::Value, defaults: json::Value, section_key: String, value: String) -> Result<json::Value, errors::Error> {
+    let Some((section, key)) = section_key.split_once("_") else {
+        return Ok(doc)
+    }
+    let mut table = json::get(doc, section).unwrap_or(json::Value::object())
+    let name = f"{ENV_PREFIX}{section_key.to_uppercase()}"
+    // A key's type comes from the file, or from the key's default if the file
+    // does not set it.
+    let existing = json::get(table, key).or_else(|| json::get(defaults, section).and_then(|t| json::get(t, key)))
+    let parsed = if existing.is_some_and(|v| json::as_bool(v).is_some()) {
+        match value.to_lowercase() {
+            "true" | "1" | "yes" => json::Value::Bool(true)
+            "false" | "0" | "no" => json::Value::Bool(false)
+            _ => return Err(errors::new(f"{name}: expected true or false, found \"{value}\""))
+        }
+    } else if existing.is_some_and(|v| json::as_f64(v).is_some()) {
+        json::parse(value).ok().filter(|v| json::as_f64(v).is_some())
+            .ok_or_else(|| errors::new(f"{name}: expected a number, found \"{value}\""))?
+    } else if existing.is_some_and(|v| json::as_array(v).is_some()) {
+        json::to_value(value.split(",").map(|s| s.trim()).filter(|s| s != ""))?
+    } else {
+        json::Value::String(value)
+    }
+    json::set(&mut table, key, parsed)
+    let mut out = doc
+    json::set(&mut out, section, table)
+    Ok(out)
+}
+
+/// The app section `[name]` of `settings`, decoded into a `T`; a missing
+/// section gives `T`'s defaults.
+pub fn section<T>(settings: Settings, name: String) -> Result<T, errors::Error> {
+    let table = json::get(settings.raw, name).unwrap_or(json::Value::object())
+    json::from_value::<T>(table).map_err(|e| errors::wrap(e, f"settings.toml [{name}]"))
+}
+
+/// Every settings key as a Markdown table: the key, its default, and the
+/// environment variable that overrides it.
+pub fn reference() -> String {
+    let mut out = "| Key | Default | Variable |\n|---|---|---|\n"
+    let Ok(defaults) = json::to_value::<Settings>(Settings {}) else {
+        return out
+    }
+    for (section, table) in json::entries(defaults).unwrap_or(#[]) {
+        for (key, value) in json::entries(table).unwrap_or(#[]) {
+            let shown = json::encode(value).unwrap_or("")
+            out += f"| `[{section}] {key}` | `{shown}` | `{ENV_PREFIX}{section.to_uppercase()}_{key.to_uppercase()}` |\n"
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::errors
+    use super::{Settings, parse, section}
+
+    struct Blog {
+        per_page: i64 = 10
+        title: String = "Blog"
+    }
+
+    #[test]
+    fn a_file_names_only_what_it_changes() -> Result<(), errors::Error> {
+        let s = parse("[server]\naddr = \"0.0.0.0:9000\"\n[database]\ndriver = \"postgres\"\n", {})?
+        assert_eq(s.server.addr, "0.0.0.0:9000")
+        assert_eq(s.server.debug, false)
+        assert_eq(s.database.driver, "postgres")
+        assert_eq(s.database.pool, 8)
+        assert_eq(s.statics.url, "/static/")
+        Ok(())
+    }
+
+    #[test]
+    fn environment_variables_override_keys_by_their_type() -> Result<(), errors::Error> {
+        let vars = {
+            "GOSWINGS_SERVER_DEBUG": "true"
+            "GOSWINGS_DATABASE_POOL": "3"
+            "GOSWINGS_DATABASE_URL": "host=/tmp dbname=x"
+            "GOSWINGS_TEMPLATES_DIRS": "a, b"
+            "HOME": "/home/nobody"
+        }
+        let s = parse("[server]\ndebug = false\n[database]\npool = 8\nurl = \"data\"\n[templates]\ndirs = [\"t\"]\n", vars)?
+        assert(s.server.debug)
+        assert_eq(s.database.pool, 3)
+        assert_eq(s.database.url, "host=/tmp dbname=x")
+        assert_eq(s.templates.dirs, #["a", "b"])
+        assert(parse("[server]\ndebug = false\n", { "GOSWINGS_SERVER_DEBUG": "maybe" }).is_err())
+        Ok(())
+    }
+
+    #[test]
+    fn middleware_is_off_unless_listed() -> Result<(), errors::Error> {
+        assert_eq(parse("", {})?.server.middleware, #[])
+        let s = parse("[server]\nmiddleware = [\"request_id\", \"security_headers\"]\n", {})?
+        assert_eq(s.server.middleware, #["request_id", "security_headers"])
+        let unknown = parse("[server]\nmiddleware = [\"gzip\"]\n", {})
+        assert(unknown.is_err_and(|e| e.message().contains("gzip") && e.message().contains("request_id")))
+        Ok(())
+    }
+
+    #[test]
+    fn a_list_key_the_file_leaves_out_is_set_from_the_environment() -> Result<(), errors::Error> {
+        let vars = { "GOSWINGS_SERVER_MIDDLEWARE": "request_id, logger", "GOSWINGS_TEMPLATES_DIRS": "a" }
+        let s = parse("", vars)?
+        assert_eq(s.server.middleware, #["request_id", "logger"])
+        assert_eq(s.templates.dirs, #["a"])
+        Ok(())
+    }
+
+    #[test]
+    fn an_app_reads_its_own_section() -> Result<(), errors::Error> {
+        let s: Settings = parse("[blog]\nper_page = 25\n", {})?
+        let blog = section::<Blog>(s, "blog")?
+        assert_eq(blog.per_page, 25)
+        assert_eq(blog.title, "Blog")
+        let none = section::<Blog>(s, "shop")?
+        assert_eq(none.per_page, 10)
+        Ok(())
+    }
+
+    #[test]
+    fn the_reference_lists_every_key_its_default_and_its_variable() {
+        let text = super::reference()
+        assert(text.contains("| `[server] addr` | `\"127.0.0.1:8000\"` | `GOSWINGS_SERVER_ADDR` |"), text)
+        assert(text.contains("| `[database] driver` | `\"terndb\"` | `GOSWINGS_DATABASE_DRIVER` |"), text)
+        assert(text.contains("`[static] url`"), text)
+        assert(!text.contains("raw"), text)
+    }
+}

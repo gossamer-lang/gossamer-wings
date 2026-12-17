@@ -1,0 +1,20 @@
+{{define "title"}}{{end}}{{define "content"}}{{end -}}
+<!doctype html>
+<html lang="{{.locale}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{template "title" .}}</title>
+  <link rel="stylesheet" href="{{.static}}site.css">
+  <link rel="alternate" type="application/atom+xml" href="/feed.xml">
+</head>
+<body>
+  <nav>
+    <a href="/">{{.t.notes}}</a> <a href="/about/">{{.t.about}}</a>
+    <form method="post" action="/locale/">
+      {{range .locales}}<button name="locale" value="{{.}}">{{.}}</button>{{end}}
+    </form>
+  </nav>
+  <main>{{template "content" .}}</main>
+</body>
+</html>

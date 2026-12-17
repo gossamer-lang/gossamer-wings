@@ -1,0 +1,17 @@
+{{/* extends "admin/base.html" */}}
+{{define "title"}}{{.t.site_admin}}{{end}}
+{{define "content"}}
+<h1>{{.t.site_admin}}</h1>
+{{range .apps}}
+<h2 class="app">{{.name}}</h2>
+<table>
+{{range .tables}}<tr><td><a href="{{.url}}">{{.label}}</a></td><td>{{if .add_url}}<a href="{{.add_url}}">{{$.t.add}}</a>{{end}}</td></tr>{{end}}
+</table>
+{{else}}
+<p>{{.t.no_tables}}</p>
+{{end}}
+<h2>{{.t.recent_actions}}</h2>
+{{if .recent}}<table>
+{{range .recent}}<tr><td>{{.at}}</td><td>{{.username}}</td><td>{{.table}} {{if .url}}<a href="{{.url}}">{{.row}}</a>{{else}}{{.row}}{{end}}</td><td>{{.what}}</td></tr>{{end}}
+</table>{{else}}<p>{{.t.none_yet}}</p>{{end}}
+{{end}}

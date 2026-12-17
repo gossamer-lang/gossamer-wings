@@ -1,0 +1,283 @@
+// The files `wings new` and `wings startapp` create, shared by the command
+// and by the development tools that run them for an agent.
+use std::{crypto::rand, encoding::hex, errors, fs, path, strings}
+
+/// Whether `name` is a valid project or app name: lowercase letters, digits,
+/// and `_`, starting with a letter.
+pub fn valid_name(name: String) -> bool {
+    name != "" && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') &&
+        name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+}
+
+/// Writes `text` to `rel` under `root` as a text file ending in a newline.
+fn write(root: String, rel: String, text: String) -> Result<(), errors::Error> {
+    let full = path::join(root, rel)
+    if let Some(parent) = path::parent(full) {
+        fs::create_dir_all(parent)?
+    }
+    let line_ended = if text.is_empty() || text.ends_with("\n") { text } else { text + "\n" }
+    fs::write(full, line_ended.bytes())
+}
+
+/// Creates a new project `name` in the folder `root`, which must not exist,
+/// that depends on Wings through `dependency`, a TOML dependency value.
+pub fn new_project(root: String, name: String, dependency: String) -> Result<(), errors::Error> {
+    if !valid_name(name) {
+        return Err(errors::new(f"{name}: a project name is lowercase letters, digits, and _, starting with a letter"))
+    }
+    if fs::exists(root) {
+        return Err(errors::new(f"{root} already exists"))
+    }
+    write(root, "project.toml", f"""
+    [project]
+    id = "example.com/{name}"
+    version = "0.1.0"
+    gossamer-version = "^v0.93.1"
+
+    # The database is chosen while compiling. The wings command turns on the
+    # feature [database] driver in settings.toml names; terndb needs none.
+    [features]
+    postgres = ["wings/postgres"]
+
+    [dependencies]
+    "github.com/gossamer-lang/gossamer-wings" = {dependency}
+    """)?
+    let key = hex::encode(rand::bytes(32)?)
+    write(root, "settings.toml", f"""
+    [server]
+    addr = "127.0.0.1:8000"
+    debug = true
+    # Middleware around every request, outermost first; none unless listed.
+    # middleware = ["request_id", "security_headers"]
+
+    # Signs sessions, CSRF tokens, and mailed links. Keep it out of version
+    # control in production: set GOSWINGS_SECRET_KEY instead.
+    [secret]
+    key = "{key}"
+
+    # Where mail goes: printed here by default; "smtp" sends it.
+    # [mail]
+    # backend = "smtp"
+    # host = "smtp.example.com"
+    # from = "Site <site@example.com>"
+
+    # Sessions live in a signed cookie by default; "database" keeps them in a
+    # table (list wings::sessions::app()) so the server can end them.
+    # [sessions]
+    # store = "database"
+
+    # A site opens a database only when an app declares a migration: terndb, in
+    # the folder `data`. To choose another, uncomment and edit:
+    # [database]
+    # driver = "terndb"    # or "postgres"
+    # url = "data"
+    # pool = 8
+    """)?
+    write(root, ".gitignore", "target/\n.gos-cache/\ndata/\nmedia/\ncache/\ndist/\n")?
+    write(root, "src/main.gos", """
+    use {pages, wings}
+
+    fn main() {
+        wings::main(#[pages::app()])
+    }
+    """)?
+    write_app(root, "pages")?
+    write(root, "templates/base.html", """
+    {{define "title"}}{{end}}{{define "content"}}{{end -}}
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <title>{{template "title" .}}</title>
+      <link rel="stylesheet" href="{{.static}}site.css">
+    </head>
+    <body>
+      <main>{{template "content" .}}</main>
+    </body>
+    </html>
+    """)?
+    write(root, "templates/errors/404.html", """
+    {{/* extends "base.html" */}}
+    {{define "title"}}Not found{{end}}
+    {{define "content"}}<h1>Not found</h1><p>Nothing is at {{.path}}.</p>{{end}}
+    """)?
+    write(root, "templates/errors/500.html", """
+    {{/* extends "base.html" */}}
+    {{define "title"}}Error{{end}}
+    {{define "content"}}<h1>Something went wrong</h1><p>{{.message}}</p>{{end}}
+    """)?
+    write(root, "static/site.css", "body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 40rem; }\n")?
+    write(root, ".mcp.json", MCP_JSON)?
+    write(root, "AGENTS.md", f"""
+    # {name}
+
+    A Gossamer Wings site. Read `wings://skill-card` (Wings) and
+    `gossamer://skill-card` (the language) before writing code; both MCP servers
+    are registered in `.mcp.json`.
+
+    ## Layout
+
+    - `src/main.gos`: the program, listing the apps.
+    - `src/<app>/`: an app: `mod.gos` (routes, migrations, tools), `views.gos`,
+      `templates/`, and `static/`.
+    - `templates/` and `static/`: the site's shared ones, after each app's.
+    - `settings.toml`: settings; `GOSWINGS_<SECTION>_<KEY>` overrides any key.
+
+    ## After each change
+
+    1. `wings_check` (the `wings` server) loads the settings, routes, database,
+       and templates.
+    2. `wings_request` the routes you changed, and read the status and body.
+    3. `gos test`, and `gos test --native` before you finish.
+
+    The `wings_*` tools work only with `[server] debug = true`.
+    """)
+}
+
+const MCP_JSON: String = """
+{
+  "mcpServers": {
+    "gossamer": { "command": "gos", "args": ["mcp"] },
+    "wings": { "command": "wings", "args": ["mcp"] }
+  }
+}
+"""
+
+/// Creates an app `app` in `root/src/app` and adds it to the apps in
+/// `root/src/main.gos`. Returns whether `main.gos` was updated; a `main.gos`
+/// that differs from what `wings new` writes is left for its author to
+/// edit.
+pub fn start_app(root: String, app: String) -> Result<bool, errors::Error> {
+    if !valid_name(app) {
+        return Err(errors::new(f"{app}: an app name is lowercase letters, digits, and _, starting with a letter"))
+    }
+    if fs::exists(path::join(root, f"src/{app}")) {
+        return Err(errors::new(f"src/{app} already exists"))
+    }
+    write_app(root, app)?
+    let main_path = path::join(root, "src/main.gos")
+    let Ok(main) = fs::read_to_string(main_path) else {
+        return Ok(false)
+    }
+    let Some(updated) = with_app(main, app) else {
+        return Ok(false)
+    }
+    fs::write(main_path, updated.bytes())?
+    Ok(true)
+}
+
+// `main` with `app` imported and added to the apps passed to `wings::main`,
+// or `None` if it has no `use {..}` list and `wings::main(#[..])` call.
+fn with_app(main: String, app: String) -> Option<String> {
+    let use_start = strings::byte_find(main, "use {")?
+    let use_end = use_start + strings::byte_find(main.substring(use_start, main.byte_len()), "}")?
+    let names = main.substring(use_start + 5, use_end).split(",").map(|n| n.trim()).filter(|n| n != "")
+    let mut sorted = names.to_vec()
+    sorted.push(app)
+    sorted.sort()
+    let call = "wings::main(#["
+    let call_start = strings::byte_find(main, call)? + call.byte_len()
+    let call_end = call_start + strings::byte_find(main.substring(call_start, main.byte_len()), "])")?
+    let apps = main.substring(call_start, call_end).trim()
+    let listed = if apps == "" { f"{app}::app()" } else { f"{apps}, {app}::app()" }
+    Some(main.substring(0, use_start) + "use {" + sorted.join(", ") + "}" +
+        main.substring(use_end + 1, call_start) + listed + main.substring(call_end, main.byte_len()))
+}
+
+fn write_app(root: String, app: String) -> Result<(), errors::Error> {
+    write(root, f"src/{app}/mod.gos", f"""
+    use {{sqlx::migrate::Migration, wings}}
+
+    /// The {app} app: its routes, migrations, templates, and static files.
+    pub fn app() -> wings::App {{
+        wings::App {{
+            name: "{app}"
+            urls: views::urls()
+            migrations: migrations()
+            templates: "src/{app}/templates"
+            statics: "src/{app}/static"
+        }}
+    }}
+
+    /// The {app} app's tables, one migration per change, in order.
+    pub fn migrations() -> Vec<Migration> {{
+        #[]
+    }}
+    """)?
+    write(root, f"src/{app}/views.gos", f"""
+    use {{std::http, wings, wings::urls, wings::views::{{Ctx, HttpError, render}}}}
+
+    /// The route name `reverse` uses for the {app} index's URL.
+    pub const INDEX: String = "{app}-index"
+
+    /// The {app} app's routes.
+    pub fn urls() -> Vec<urls::Route> {{
+        #[urls::get("{if app == "pages" { "" } else { app + "/" }}", index, name: INDEX)]
+    }}
+
+    struct Index {{
+        title: String
+    }}
+
+    fn index(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {{
+        render::<Index>(ctx, "{app}/index.html", Index {{ title: "{app}" }})
+    }}
+    """)?
+    write(root, f"src/{app}/templates/{app}/index.html", """
+    {{/* extends "base.html" */}}
+    {{define "title"}}{{.title}}{{end}}
+    {{define "content"}}<h1>{{.title}}</h1><p>Edit this page in its template.</p>{{end}}
+    """)?
+    write(root, f"src/{app}/static/{app}/.keep", "")
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, fs, path}
+        std::encoding::json
+        super::{new_project, start_app}
+    }
+
+    fn read(root: String, rel: String) -> Result<String, errors::Error> {
+        fs::read_to_string(path::join(root, rel))
+    }
+
+    #[test]
+    fn new_project_writes_the_agent_files() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-scaffold")?
+        let root = path::join(dir.path(), "demo")
+        new_project(root, "demo", "{ path = \"/wings\" }")?
+        let servers = json::parse(read(root, ".mcp.json")?)?
+        assert_eq(json::as_str(json::pointer(servers, "/mcpServers/gossamer/command").unwrap_or(json::Value::Null)), Some("gos"))
+        assert_eq(json::encode(json::pointer(servers, "/mcpServers/gossamer/args").unwrap_or(json::Value::Null))?, """["mcp"]""")
+        assert_eq(json::as_str(json::pointer(servers, "/mcpServers/wings/command").unwrap_or(json::Value::Null)), Some("wings"))
+        assert_eq(json::encode(json::pointer(servers, "/mcpServers/wings/args").unwrap_or(json::Value::Null))?, """["mcp"]""")
+        let agents = read(root, "AGENTS.md")?
+        assert(agents.contains("wings://skill-card"), agents)
+        assert(agents.contains("gossamer://skill-card"), agents)
+        assert(agents.contains("wings_check"), agents)
+        assert(agents.lines().count() < 40)
+        assert(!fs::exists(path::join(root, "CLAUDE.md")))
+        assert(read(root, "project.toml")?.contains("{ path = \"/wings\" }"))
+        assert(new_project(root, "demo", "{ path = \"/wings\" }").is_err(), "an existing folder is refused")
+        Ok(())
+    }
+
+    #[test]
+    fn start_app_adds_the_app_to_the_program() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-startapp")?
+        let root = path::join(dir.path(), "site")
+        new_project(root, "site", "{ path = \"/wings\" }")?
+        assert(start_app(root, "blog")?, "main.gos was updated")
+        let main = read(root, "src/main.gos")?
+        assert(main.contains("use {blog, pages, wings}"), main)
+        assert(main.contains("wings::main(#[pages::app(), blog::app()])"), main)
+        assert(fs::exists(path::join(root, "src/blog/mod.gos")))
+        assert(start_app(root, "blog").is_err(), "an existing app is refused")
+        assert(start_app(root, "Bad-Name").is_err())
+        fs::write(path::join(root, "src/main.gos"), "fn main() {}\n".bytes())?
+        assert(!start_app(root, "shop")?, "a main.gos of another shape is left alone")
+        Ok(())
+    }
+}

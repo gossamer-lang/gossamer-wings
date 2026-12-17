@@ -1,0 +1,390 @@
+// Uploaded files. Add `wings::media::app()` to the project's apps: staff post
+// a file to `/media/` and get its address back, and the site serves it from
+// there, with range requests so a video can play from any point.
+//
+//     fn set_portrait(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+//         let item = media::save(ctx, "portrait", r.raw_body)?
+//         ..
+//     }
+//
+// A file's type is detected from its contents (see `web::media`), and
+// `[media]` sets the size limit for each kind. Files are stored in a folder,
+// or in the database with `store = "database"`, so several servers can reach
+// them; for any other storage, implement `Storage`.
+use {
+    std::{errors, fs, http, path, time}
+    std::crypto::rand
+    std::encoding::hex
+    std::http::multipart
+    sqlx
+    sqlx::migrate::{Migration, Step, Type, column}
+    sqlx::query
+    sqlx::query::Op
+    web::media
+    crate::{App, db, urls}
+    crate::policy::{Policy, login_required}
+    crate::settings::Settings
+    crate::views::{Ctx, HttpError, json}
+}
+
+/// The table of uploaded files, and the table for their contents when they
+/// are stored in the database.
+pub const TABLE: String = "wings_media"
+pub const PARTS: String = "wings_media_parts"
+
+/// The route that serves a file, with its id as `id`.
+pub const FILE: String = "media-file"
+/// The route that files are posted to.
+pub const UPLOAD: String = "media-upload"
+
+// The bytes stored per row. A range request reads only the rows it needs.
+const PART_BYTES: i64 = 262_144
+
+/// An uploaded file's details, without its contents.
+#[derive(Debug, PartialEq)]
+pub struct Item {
+    pub id: String = ""
+    /// The file name it was uploaded with.
+    pub name: String = ""
+    pub content_type: String = ""
+    pub size: i64 = 0
+    /// When it was uploaded, in Unix milliseconds.
+    pub created: i64 = 0
+    /// Who uploaded it; 0 when nobody was signed in.
+    pub user_id: i64 = 0
+}
+
+/// Where the contents of uploaded files are stored.
+pub trait Storage {
+    /// Stores `data` under the new id `id`.
+    fn put(&self, id: String, data: Vec<u8>) -> Result<(), errors::Error>
+    /// The `count` bytes of `id` from `start`.
+    fn read(&self, id: String, start: i64, count: i64) -> Result<Vec<u8>, errors::Error>
+    /// Deletes `id`.
+    fn remove(&self, id: String) -> Result<(), errors::Error>
+}
+
+/// Files in the folder `dir`, each named by its id.
+pub struct Folder {
+    pub dir: String
+}
+
+impl Storage for Folder {
+    fn put(&self, id: String, data: Vec<u8>) -> Result<(), errors::Error> {
+        fs::create_dir_all(self.dir)?
+        fs::write(path::join(self.dir, id), data)
+    }
+
+    fn read(&self, id: String, start: i64, count: i64) -> Result<Vec<u8>, errors::Error> {
+        let file = fs::File::open(path::join(self.dir, id))?
+        let mut out: Vec<u8> = Vec::with_capacity(count)
+        while out.len() < count {
+            let part = file.read_at(count - out.len(), start + out.len())?
+            if part.is_empty() { return Err(errors::new(f"wings::media: {id} ends before its {start + count} bytes")) }
+            out.extend(part)
+        }
+        Ok(out)
+    }
+
+    fn remove(&self, id: String) -> Result<(), errors::Error> {
+        let file = path::join(self.dir, id)
+        if fs::exists(file) { fs::remove_file(file)? }
+        Ok(())
+    }
+}
+
+/// Files in the `wings_media_parts` table.
+pub struct Database {
+    pub pool: db::Pool
+}
+
+#[derive(Default)]
+struct Part {
+    part: i64
+    data: Vec<u8>
+}
+
+impl Storage for Database {
+    fn put(&self, id: String, data: Vec<u8>) -> Result<(), errors::Error> {
+        let mut conn = self.pool.acquire()?
+        sqlx::atomic(&mut conn, |tx| {
+            let mut start = 0
+            while start < data.len() {
+                let end = (start + PART_BYTES).min(data.len())
+                let _ = sqlx::insert(tx, query::insert(PARTS).set("media", id).set("part", start / PART_BYTES).set("data", data[start..end]))?
+                start = end
+            }
+            Ok(())
+        })
+    }
+
+    fn read(&self, id: String, start: i64, count: i64) -> Result<Vec<u8>, errors::Error> {
+        if count == 0 { return Ok(#[]) }
+        let first, last = start / PART_BYTES, (start + count - 1) / PART_BYTES
+        let mut conn = self.pool.acquire()?
+        let mut out: Vec<u8> = Vec::with_capacity(count)
+        for row in sqlx::all::<Part>(&mut conn, query::select(PARTS).columns(["part", "data"]).where_eq("media", id).filter("part", Op::Ge, first).filter("part", Op::Le, last).order_by("part"))? {
+            let at = row.part * PART_BYTES
+            let from, to = (start - at).max(0), (start + count - at).min(row.data.len())
+            out.extend(row.data[from..to])
+        }
+        if out.len() != count { return Err(errors::new(f"wings::media: {id} has {out.len()} of the {count} bytes from {start}")) }
+        Ok(out)
+    }
+
+    fn remove(&self, id: String) -> Result<(), errors::Error> {
+        let mut conn = self.pool.acquire()?
+        let _ = sqlx::exec(&mut conn, query::delete(PARTS).where_eq("media", id))?
+        Ok(())
+    }
+}
+
+/// The storage selected by `[media] store`.
+pub enum Chosen {
+    Folder(Folder)
+    Database(Database)
+}
+
+impl Storage for Chosen {
+    fn put(&self, id: String, data: Vec<u8>) -> Result<(), errors::Error> {
+        match self {
+            Chosen::Folder(s) => s.put(id, data)
+            Chosen::Database(s) => s.put(id, data)
+        }
+    }
+
+    fn read(&self, id: String, start: i64, count: i64) -> Result<Vec<u8>, errors::Error> {
+        match self {
+            Chosen::Folder(s) => s.read(id, start, count)
+            Chosen::Database(s) => s.read(id, start, count)
+        }
+    }
+
+    fn remove(&self, id: String) -> Result<(), errors::Error> {
+        match self {
+            Chosen::Folder(s) => s.remove(id)
+            Chosen::Database(s) => s.remove(id)
+        }
+    }
+}
+
+/// Where the site stores its files, as configured in `[media]`.
+pub fn storage(ctx: Ctx) -> Result<Chosen, errors::Error> {
+    if ctx.site.settings.media.store == "database" {
+        let pool = ctx.site.pool.ok_or(errors::new("wings::media: list wings::media::app() among the project's apps, for its tables"))?
+        return Ok(Chosen::Database(Database { pool }))
+    }
+    Ok(Chosen::Folder(Folder { dir: ctx.site.settings.media.dir }))
+}
+
+/// The size limits `[media]` sets.
+pub fn limits(settings: Settings) -> media::Limits {
+    let m = settings.media
+    media::Limits { image: m.max_image_bytes, audio: m.max_audio_bytes, video: m.max_video_bytes, document: m.max_document_bytes }
+}
+
+/// Stores the file `data`, uploaded as `name`, in the site's storage. An empty
+/// file is a 400, a file that is too large a 413, and a file of a type the
+/// site does not accept a 415.
+pub fn save(ctx: Ctx, name: String, data: Vec<u8>) -> Result<Item, HttpError> {
+    save_in(ctx, storage(ctx)?, name, data)
+}
+
+/// Stores the file `data`, uploaded as `name`, in `storage`.
+pub fn save_in<S: Storage>(ctx: Ctx, storage: S, name: String, data: Vec<u8>) -> Result<Item, HttpError> {
+    let content_type = match media::accept(data, limits(ctx.site.settings)) {
+        Ok(kind) => kind
+        Err(refused) => return Err(HttpError { status: refused.status(), message: refused.message() })
+    }
+    let item = Item {
+        id: hex::encode(rand::bytes(16)?)
+        name: name.replace("\\", "/").split("/").last().unwrap_or("")
+        content_type
+        size: data.len()
+        created: time::now()
+        user_id: ctx.user().map(|u| u.id).unwrap_or(0)
+    }
+    // Store the contents first, since a file listed without them could not be
+    // served.
+    storage.put(item.id, data)?
+    let mut conn = ctx.db()?
+    let listed = sqlx::exec(&mut conn, query::insert(TABLE).set("id", item.id).set("name", item.name).set("content_type", item.content_type).set("size", item.size).set("created", item.created).set("user_id", item.user_id))
+    if let Err(e) = listed {
+        let _ = storage.remove(item.id)
+        return Err(HttpError::from(e))
+    }
+    Ok(item)
+}
+
+/// The file `id`, or `None`.
+pub fn find(ctx: Ctx, id: String) -> Result<Option<Item>, errors::Error> {
+    let mut conn = ctx.db()?
+    sqlx::optional::<Item>(&mut conn, query::select(TABLE).where_eq("id", id))
+}
+
+/// Deletes the file `id` and its contents from the site's storage.
+pub fn remove(ctx: Ctx, id: String) -> Result<(), errors::Error> {
+    let mut conn = ctx.db()?
+    let _ = sqlx::exec(&mut conn, query::delete(TABLE).where_eq("id", id))?
+    storage(ctx)?.remove(id)
+}
+
+/// The response to `r` for the file `id`: the whole file, or the requested
+/// range. `private` stops shared caches from storing it, for a file that only
+/// some people may see.
+pub fn serve(ctx: Ctx, r: http::Request, id: String, private: bool = false) -> Result<http::Response, HttpError> {
+    let Some(item) = find(ctx, id)? else { return Err(HttpError::not_found()) }
+    let mut file = media::File { content_type: item.content_type, size: item.size, etag: item.id }
+    if private { file.cache = "private, no-cache" }
+    let storage = storage(ctx)?
+    Ok(media::respond(r, file, |start, count| storage.read(item.id, start, count))?)
+}
+
+/// The response from a route that stores a file.
+struct Uploaded {
+    id: String
+    url: String
+    name: String
+    content_type: String
+    size: i64
+}
+
+/// The app that accepts and serves files under `prefix`. Staff can upload
+/// unless `upload` says otherwise, and anyone can view a file unless `view`
+/// says otherwise.
+pub fn app(prefix: String = "media/", upload: Option<Policy> = None, view: Option<Policy> = None) -> App {
+    let seen = view.unwrap_or(Policy {})
+    let private = seen.login.is_some()
+    App {
+        name: "media"
+        urls: #[
+            urls::post(prefix, receive, name: UPLOAD, policy: upload.unwrap_or(login_required(staff: true)))
+            urls::get(prefix + "{id}", |r, ctx| serve(ctx, r, ctx.param("id").unwrap_or(""), private: private), name: FILE, policy: seen)
+        ]
+        migrations: #[Migration {
+            id: "media.0001_initial"
+            steps: #[
+                Step::CreateTable(TABLE, #[
+                    column("id", Type::Text), column("name", Type::Text), column("content_type", Type::Text)
+                    column("size", Type::Int), column("created", Type::Int), column("user_id", Type::Int)
+                ])
+                Step::Unique(TABLE, #["id"])
+                Step::CreateTable(PARTS, #[column("id", Type::Id), column("media", Type::Text), column("part", Type::Int), column("data", Type::Bytes)])
+                Step::CreateIndex(PARTS, "media")
+            ]
+        }]
+    }
+}
+
+// A file posted by a form (`multipart/form-data`), or as the whole request
+// body with its name in the query.
+fn receive(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let content_type = r.header_value("content-type")
+    let mut name = r.query_pairs.iter().find(|(k, _)| k == "name").map(|(_, v)| v).unwrap_or("")
+    let mut data = r.raw_body
+    if content_type.to_lowercase().starts_with("multipart/form-data") {
+        let Some(file) = multipart::parse(r.raw_body, multipart::boundary(content_type)).iter().find(|p| p.filename != "") else {
+            return Err(HttpError::bad_request("the form has no file"))
+        }
+        name = file.filename
+        data = file.content
+    }
+    let item = save(ctx, name, data)?
+    json::<Uploaded>(201, Uploaded { id: item.id, url: ctx.reverse(FILE, [("id", item.id)])?, name: item.name, content_type: item.content_type, size: item.size })
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, fs, http}
+        std::encoding::json
+        crate::{auth, media, sessions, test}
+        crate::media::Storage
+        crate::policy::{Policy, login_required}
+    }
+
+    // A client signed in as staff, with files stored in `store`.
+    fn staff(store: String, dir: String, view: Option<Policy> = None) -> Result<test::Client, errors::Error> {
+        let mut c = test::client(#[auth::app(), sessions::app(), media::app(view: view)], f"[media]\nstore = \"{store}\"\ndir = \"{dir}\"\nmax_image_bytes = 700000\n")?
+        let mut db = c.db()?
+        auth::create_user(&mut db, "ada", "ada@example.com", "correct horse battery", is_staff: true)?
+        c.get("/accounts/login/")
+        assert_eq(c.post("/accounts/login/", #[("login", "ada"), ("password", "correct horse battery")]).status, 303)
+        Ok(c)
+    }
+
+    // A GIF whose byte at `n` is `n % 251` after its signature, so an
+    // off-by-one range is easy to spot.
+    fn gif(size: i64) -> Vec<u8> {
+        let mut out = "GIF89a".bytes()
+        for n in 6..size { out.push((n % 251) as% u8) }
+        out
+    }
+
+    fn post(c: &mut test::Client, target: String, content_type: String, data: Vec<u8>) -> http::Response {
+        let token = c.cookie("wings_csrf").unwrap_or("")
+        let headers = #[("Host", test::HOST), ("Origin", f"http://{test::HOST}"), ("Content-Type", content_type), ("X-CSRF-Token", token)]
+        let path, query = target.split_once("?").unwrap_or((target, ""))
+        c.request(http::Request { method: "POST", path, query, headers, body: "", raw_body: data, peer_addr: "127.0.0.1:1" })
+    }
+
+    fn url_of(r: http::Response) -> Result<String, errors::Error> {
+        Ok(json::get(json::parse(r.body)?, "url").and_then(|u| json::as_str(u)).unwrap_or(""))
+    }
+
+    fn a_file_comes_back_as_it_was(store: String) -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-media")?
+        let mut c = staff(store, dir.path())?
+        // More than two database rows.
+        let data = gif(600_000)
+        let sent = post(&mut c, "/media/?name=../a/cat.gif", "image/gif", data)
+        assert_eq(sent.status, 201, sent.body)
+        assert(sent.body.contains("\"name\":\"cat.gif\""), sent.body)
+        let url = url_of(sent)?
+        let whole = c.get(url)
+        assert_eq((whole.status, whole.content_type, test::header(whole, "cache-control")), (200, "image/gif", "public, max-age=31536000, immutable"))
+        let id = url.trim_end_matches('/').split("/").last().unwrap_or("")
+        let kept = media::storage(c.ctx())?
+        assert(kept.read(id, 0, 600_000)? == data)
+        for (start, count) in [(0, 1), (262_143, 2), (262_144, 262_144), (599_999, 1), (100, 599_000)] {
+            assert(kept.read(id, start, count)? == data[start..start + count], f"{start}+{count}")
+        }
+        assert(kept.read(id, 599_999, 2).is_err(), "a read past the end is an error")
+        media::remove(c.ctx(), id)?
+        assert_eq(c.get(url).status, 404)
+        assert(kept.read(id, 0, 1).is_err())
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_keeps_files() -> Result<(), errors::Error> { a_file_comes_back_as_it_was("folder") }
+
+    #[test]
+    fn the_database_keeps_files() -> Result<(), errors::Error> { a_file_comes_back_as_it_was("database") }
+
+    #[test]
+    fn a_form_s_file_is_taken_and_what_is_no_media_is_refused() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-media")?
+        let mut c = staff("folder", dir.path())?
+        let form = "--XX\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.gif\"\r\nContent-Type: text/html\r\n\r\nGIF89a..\r\n--XX--\r\n"
+        let sent = post(&mut c, "/media/", "multipart/form-data; boundary=XX", form.bytes())
+        assert_eq(sent.status, 201, sent.body)
+        assert(sent.body.contains("image/gif"), "the type comes from the bytes")
+        assert_eq(post(&mut c, "/media/", "multipart/form-data; boundary=XX", "--XX--\r\n".bytes()).status, 400)
+        assert_eq(post(&mut c, "/media/", "image/gif", "<script>".bytes()).status, 415)
+        assert_eq(post(&mut c, "/media/", "image/gif", gif(700_001)).status, 413)
+        Ok(())
+    }
+
+    #[test]
+    fn strangers_neither_upload_nor_see_a_private_file() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-media")?
+        let mut c = staff("folder", dir.path(), view: Some(login_required()))?
+        let url = url_of(post(&mut c, "/media/", "image/gif", gif(50)))?
+        assert_eq(test::header(c.get(url), "cache-control"), "private, no-cache")
+        c.post("/accounts/logout/", #[])
+        assert_eq(c.get(url).status, 303, "a visitor is sent to sign in")
+        assert(post(&mut c, "/media/", "image/gif", gif(50)).status != 201)
+        Ok(())
+    }
+}

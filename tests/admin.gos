@@ -1,0 +1,459 @@
+// The admin site, through `wings::test`'s client: tables read from the
+// migrations, adding, changing and deleting rows, search, filters, pages,
+// unique values, references between tables, the app's checks, actions on
+// selected rows, files, languages, permissions by table and by row, groups,
+// and users' passwords.
+
+use {
+    std::{database::sql, errors, http, time}
+    sqlx
+    sqlx::migrate::{Migration, OnDelete, Step, Type, column}
+    sqlx::query
+    wings
+    wings::{admin, auth, test}
+    wings::views::{Ctx, HttpError}
+}
+
+const PASSWORD: String = "correct horse battery"
+
+fn blog() -> wings::App {
+    wings::App {
+        name: "blog"
+        migrations: #[
+            Migration {
+                id: "blog.0001_initial"
+                steps: #[
+                    Step::CreateTable("posts", #[
+                        column("id", Type::Id), column("title", Type::Text), column("body", Type::Text)
+                        column("views", Type::Int), column("published", Type::Bool)
+                    ])
+                    Step::Unique("posts", #["title"])
+                    Step::CreateTable("drafts", #[column("id", Type::Id), column("note", Type::Text)])
+                ]
+            }
+            Migration {
+                id: "blog.0002_when"
+                steps: #[Step::AddColumn("posts", column("at", Type::DateTime)), Step::DropTable("drafts")]
+            }
+        ]
+    }
+}
+
+fn site(settings: String = "") -> Result<test::Client, errors::Error> {
+    let posts = admin::Display { table: "posts", list: #["title", "views", "published"], search: #["title", "body"], filters: #["published"], per_page: 2 }
+    test::client(#[auth::app(), blog(), admin::app(tables: #[posts])], settings)
+}
+
+fn sign_in(c: &mut test::Client, login: String) {
+    let _ = c.get("/accounts/login/")
+    let answer = c.post("/accounts/login/", #[("login", login), ("password", PASSWORD)])
+    assert_eq(answer.status, 303, answer.body)
+}
+
+fn superuser(c: &mut test::Client) -> Result<(), errors::Error> {
+    let mut conn = c.db()?
+    let _ = auth::create_user(&mut conn, "root", "root@example.com", PASSWORD, is_superuser: true)?
+    sign_in(c, "root")
+    Ok(())
+}
+
+fn add_post(c: &mut test::Client, title: String, views: String, published: bool) -> http::Response {
+    let mut fields = #[("title", title), ("body", f"about {title}"), ("views", views), ("at", "2026-07-01T14:30")]
+    if published { fields.push(("published", "1")) }
+    c.post("/admin/posts/add/", fields)
+}
+
+#[test]
+fn the_schema_is_what_the_migrations_leave() {
+    let tables = admin::schema(blog().migrations)
+    assert_eq(tables.map(|t| t.name), #["posts"])
+    assert_eq(tables[0].app, "blog")
+    assert_eq(tables[0].columns.map(|c| c.name), #["id", "title", "body", "views", "published", "at"])
+    assert_eq(tables[0].uniques, #[#["title"]])
+}
+
+#[test]
+fn a_superuser_sees_every_table_but_the_bookkeeping() -> Result<(), errors::Error> {
+    let mut c = site()?
+    superuser(&mut c)?
+    let index = c.get("/admin/")
+    assert_eq(index.status, 200, index.body)
+    for shown in ["/admin/posts/", "/admin/auth_users/", "/admin/auth_groups/"] {
+        assert(index.body.contains(shown), shown)
+    }
+    for hidden in ["auth_tokens", "auth_failures", "sqlx_migrations", "admin_log/"] {
+        assert(!index.body.contains(hidden), hidden)
+    }
+    assert_eq(c.get("/admin/auth_tokens/").status, 404)
+    let users = c.get("/admin/auth_users/")
+    assert(users.body.contains("root") && !users.body.contains("argon2"), "a password hash is never shown")
+    Ok(())
+}
+
+#[test]
+fn a_row_is_added_changed_and_deleted_and_each_change_logged() -> Result<(), errors::Error> {
+    let mut c = site("[time]\nzone = \"Europe/Paris\"\n")?
+    superuser(&mut c)?
+    let added = add_post(&mut c, "First", "3", true)
+    assert_eq((added.status, test::location(added)), (303, "/admin/posts/1/"))
+    let mut conn = c.db()?
+    let at = sqlx::fetch_one::<At>(&mut conn, "SELECT at FROM posts WHERE id = 1", #[])?
+    let kept = time::Time::parse_rfc3339(at.at)?.utc().format_rfc3339()?
+    assert_eq(kept, "2026-07-01T12:30:00Z", "a time is read in the site's zone and kept as an instant")
+    let form = c.get("/admin/posts/1/")
+    assert(form.body.contains("value=\"2026-07-01T14:30:00\"") && form.body.contains("checked"), form.body)
+    let changed = c.post("/admin/posts/1/", #[("title", "First, again"), ("body", "about First"), ("views", "4"), ("published", "1"), ("at", "2026-07-01T14:30:00")])
+    assert_eq(changed.status, 303, changed.body)
+    let row = sqlx::fetch_one::<Post>(&mut conn, "SELECT id, title, views, published FROM posts WHERE id = 1", #[])?
+    assert_eq((row.title, row.views, row.published), ("First, again", 4, true))
+    let history = c.get("/admin/posts/1/history/")
+    assert(history.body.contains("Changed title, views.") && history.body.contains("Added."), history.body)
+    assert_eq(test::header(c.get("/admin/posts/1/history/"), "content-type"), "text/html; charset=utf-8")
+    let confirm = c.get("/admin/posts/1/delete/")
+    assert(confirm.body.contains("First, again"), confirm.body)
+    assert_eq(c.post("/admin/posts/1/delete/", #[]).status, 303)
+    assert_eq(sqlx::count(&mut conn, query::count("posts"))?, 0)
+    let index = c.get("/admin/")
+    assert(index.body.contains("Deleted."), index.body)
+    Ok(())
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Post {
+    id: i64
+    title: String
+    views: i64
+    published: bool
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct At {
+    at: String
+}
+
+#[test]
+fn a_field_that_does_not_parse_or_repeats_a_unique_value_is_named() -> Result<(), errors::Error> {
+    let mut c = site()?
+    superuser(&mut c)?
+    let bad = add_post(&mut c, "One", "many", false)
+    assert_eq(bad.status, 400)
+    assert(bad.body.contains("Enter a whole number.") && bad.body.contains("value=\"One\""), bad.body)
+    assert_eq(add_post(&mut c, "One", "1", false).status, 303)
+    let twice = add_post(&mut c, "One", "2", false)
+    assert_eq(twice.status, 400)
+    assert(twice.body.contains("Another row already has this value."), twice.body)
+    Ok(())
+}
+
+#[test]
+fn the_list_searches_filters_sorts_and_pages() -> Result<(), errors::Error> {
+    let mut c = site()?
+    superuser(&mut c)?
+    for (title, views, published) in [("Apple", "5", true), ("banana", "1", false), ("Cherry", "9", true), ("apricot", "2", true)] {
+        assert_eq(add_post(&mut c, title, views, published).status, 303, title)
+    }
+    let first = c.get("/admin/posts/")
+    assert(first.body.contains("4 rows") && first.body.contains("apricot") && first.body.contains("Cherry") && !first.body.contains("Apple"), first.body)
+    let second = c.get("/admin/posts/?page=2")
+    assert(second.body.contains("Apple") && second.body.contains("banana"), second.body)
+    let found = c.get("/admin/posts/?q=AP")
+    assert(found.body.contains("2 rows") && found.body.contains("Apple") && found.body.contains("apricot"), found.body)
+    let shown = c.get("/admin/posts/?f.published=0")
+    assert(shown.body.contains("1 rows") && shown.body.contains("banana"), shown.body)
+    let sorted = c.get("/admin/posts/?o=views")
+    assert(sorted.body.contains("banana") && sorted.body.contains("apricot") && !sorted.body.contains("Cherry"), sorted.body)
+    Ok(())
+}
+
+#[test]
+fn staff_need_a_permission_for_each_table_and_action() -> Result<(), errors::Error> {
+    let mut c = site()?
+    let mut conn = c.db()?
+    let staff = auth::create_user(&mut conn, "ed", "ed@example.com", PASSWORD, is_staff: true)?
+    let _ = auth::create_user(&mut conn, "vi", "vi@example.com", PASSWORD)?
+    sign_in(&mut c, "ed")
+    assert(!c.get("/admin/").body.contains("/admin/posts/"), "no table without a permission")
+    assert_eq(c.get("/admin/posts/").status, 403)
+    auth::grant(&mut conn, staff, "admin.posts.view")?
+    assert_eq(c.get("/admin/posts/").status, 200)
+    assert_eq(add_post(&mut c, "Nope", "1", false).status, 403)
+    auth::grant(&mut conn, staff, "admin.posts.add")?
+    assert_eq(add_post(&mut c, "Yes", "1", false).status, 303)
+    let read_only = c.get("/admin/posts/1/")
+    assert(!read_only.body.contains(">Save<"), "a user who may not change a row sees no save button")
+    assert_eq(c.post("/admin/posts/1/", #[("title", "Changed")]).status, 403)
+    Ok(())
+}
+
+#[test]
+fn a_visitor_is_sent_to_sign_in_and_a_user_who_is_not_staff_is_refused() -> Result<(), errors::Error> {
+    let mut c = site()?
+    let away = c.get("/admin/")
+    assert_eq((away.status, test::location(away)), (303, "/accounts/login/?next=%2Fadmin%2F"))
+    let mut conn = c.db()?
+    let _ = auth::create_user(&mut conn, "vi", "vi@example.com", PASSWORD)?
+    sign_in(&mut c, "vi")
+    assert_eq(c.get("/admin/").status, 403)
+    Ok(())
+}
+
+#[test]
+fn a_user_is_added_with_a_password_and_given_a_new_one() -> Result<(), errors::Error> {
+    let mut c = site()?
+    superuser(&mut c)?
+    let short = c.post("/admin/auth_users/add/", #[("username", "ann"), ("email", "ann@example.com"), ("password", "short")])
+    assert_eq(short.status, 400, short.body)
+    let added = c.post("/admin/auth_users/add/", #[("username", "ann"), ("email", "ann@example.com"), ("password", PASSWORD), ("is_active", "1")])
+    assert_eq(added.status, 303, added.body)
+    let id = test::location(added).split("/").filter(|p| p != "").last().unwrap_or("")
+    let set = c.post(f"/admin/auth_users/{id}/password/", #[("password", "a different horse battery")])
+    assert_eq(set.status, 303, set.body)
+    let mut conn = c.db()?
+    assert(auth::authenticate(&mut conn, "ann", "a different horse battery")?.is_some(), "the new password signs in")
+    assert(auth::authenticate(&mut conn, "ann", PASSWORD)?.is_none(), "the old one does not")
+    Ok(())
+}
+
+fn shop() -> wings::App {
+    wings::App {
+        name: "shop"
+        migrations: #[Migration {
+            id: "shop.0001_initial"
+            steps: #[
+                Step::CreateTable("authors", #[column("id", Type::Id), column("name", Type::Text).required()])
+                Step::CreateTable("books", #[
+                    column("id", Type::Id), column("title", Type::Text).required(), column("author", Type::Int).required().references("authors")
+                    column("price", Type::Float), column("published", Type::DateTime), column("cover", Type::Bytes)
+                    column("owner", Type::Int).references("auth_users")
+                ])
+                Step::CreateTable("reviews", #[
+                    column("id", Type::Id), column("book", Type::Int).required().references("books", on_delete: OnDelete::Cascade), column("body", Type::Text)
+                ])
+            ]
+        }]
+    }
+}
+
+fn no_spam(_ctx: Ctx, row: admin::Record) -> Map<String, String> {
+    let mut out: Map<String, String> = {}
+    if let Some(sql::Value::Text(t)) = row.get("title") && t.to_lowercase().contains("spam") { out["title"] = "No spam in titles." }
+    if let Some(sql::Value::Float(p)) = row.get("price") && p < 0.0 { out[""] = "A book costs something." }
+    out
+}
+
+fn not_locked(_ctx: Ctx, action: String, row: admin::Record) -> bool {
+    action == "view" || row.get("title") != Some(sql::Value::Text("locked"))
+}
+
+fn discount(ctx: Ctx, rows: Vec<admin::Record>) -> Result<String, HttpError> {
+    let mut conn = ctx.db()?
+    for row in rows {
+        let _ = sqlx::exec(&mut conn, query::update("books").set("price", 1.0).where_eq("id", row.get("id").unwrap_or(sql::Value::Null)))?
+    }
+    Ok(f"Discounted {rows.len()} books.")
+}
+
+fn store(settings: String = "") -> Result<test::Client, errors::Error> {
+    let books = admin::Display {
+        table: "books", title: "title", list: #["title", "author", "price"], search: #["title"], filters: #["author", "price", "published"]
+        check: Some(no_spam), owner: "owner", row_access: Some(not_locked)
+        actions: #[admin::Action { name: "discount", label: "Discount", run: discount }]
+    }
+    test::client(#[auth::app(), shop(), blog(), admin::app(tables: #[books])], settings)
+}
+
+fn add_book(c: &mut test::Client, title: String, author: String, price: String = "10", published: String = "2026-07-01T10:00") -> http::Response {
+    c.post("/admin/books/add/", #[("title", title), ("author", author), ("price", price), ("published", published)])
+}
+
+#[test]
+fn a_reference_is_picked_shown_linked_and_followed_by_a_delete() -> Result<(), errors::Error> {
+    let mut c = store()?
+    superuser(&mut c)?
+    assert_eq(c.post("/admin/authors/add/", #[("name", "Ann")]).status, 303)
+    let form = c.get("/admin/books/add/")
+    assert(form.body.contains("<option value=\"1\">Ann</option>"), form.body)
+    assert_eq(add_book(&mut c, "Dune", "1").status, 303)
+    let missing = add_book(&mut c, "Lost", "99")
+    assert_eq(missing.status, 400, missing.body)
+    assert(missing.body.contains("No row of authors has this value."), missing.body)
+    let list = c.get("/admin/books/")
+    assert(list.body.contains("<a href=\"/admin/authors/1/\">Ann</a>"), list.body)
+    let author = c.get("/admin/authors/1/")
+    assert(author.body.contains("books (author)") && author.body.contains("/admin/books/?f.author=1"), author.body)
+    assert(c.get("/admin/books/?f.author=1").body.contains("1 rows"))
+    let mut conn = c.db()?
+    let _ = sqlx::insert(&mut conn, query::insert("reviews").set("book", 1).set("body", "good"))?
+    let blocked = c.get("/admin/authors/1/delete/")
+    assert(blocked.body.contains("cannot be deleted") && !blocked.body.contains("Delete it"), blocked.body)
+    assert_eq(c.post("/admin/authors/1/delete/", #[]).status, 409)
+    assert_eq(sqlx::count(&mut conn, query::count("authors"))?, 1)
+    let taking = c.get("/admin/books/1/delete/")
+    assert(taking.body.contains("It also deletes:") && taking.body.contains("reviews: 1"), taking.body)
+    assert_eq(c.post("/admin/books/1/delete/", #[]).status, 303)
+    assert_eq(sqlx::count(&mut conn, query::count("reviews"))?, 0, "the database deletes the reviews with their book")
+    assert_eq(c.post("/admin/authors/1/delete/", #[]).status, 303)
+    Ok(())
+}
+
+#[test]
+fn the_app_checks_a_row_before_the_admin_saves_it() -> Result<(), errors::Error> {
+    let mut c = store()?
+    superuser(&mut c)?
+    assert_eq(c.post("/admin/authors/add/", #[("name", "Ann")]).status, 303)
+    let spam = add_book(&mut c, "Spam and eggs", "1")
+    assert_eq(spam.status, 400)
+    assert(spam.body.contains("No spam in titles.") && spam.body.contains("value=\"Spam and eggs\""), spam.body)
+    let cheap = add_book(&mut c, "Free", "1", price: "-1")
+    assert(cheap.status == 400 && cheap.body.contains("A book costs something."), cheap.body)
+    let blank = add_book(&mut c, " ", "")
+    assert_eq(blank.status, 400)
+    assert(blank.body.contains("This field is required."), blank.body)
+    assert_eq(add_book(&mut c, "Fine", "1").status, 303)
+    let changed = c.post("/admin/books/1/", #[("title", "spam"), ("author", "1"), ("price", "3")])
+    assert_eq(changed.status, 400, changed.body)
+    Ok(())
+}
+
+#[test]
+fn selected_rows_are_deleted_together_or_given_to_an_action() -> Result<(), errors::Error> {
+    let mut c = store()?
+    superuser(&mut c)?
+    assert_eq(c.post("/admin/authors/add/", #[("name", "Ann")]).status, 303)
+    for title in ["One", "Two", "Three"] { assert_eq(add_book(&mut c, title, "1").status, 303) }
+    let list = c.get("/admin/books/")
+    assert(list.body.contains("name=\"ids\" value=\"3\"") && list.body.contains("value=\"discount\""), list.body)
+    let none = c.post("/admin/books/", #[("action", "delete")])
+    assert(none.status == 400 && none.body.contains("Select the rows to act on."), none.body)
+    let asked = c.post("/admin/books/", #[("action", "delete"), ("ids", "1"), ("ids", "2")])
+    assert(asked.status == 200 && asked.body.contains("Delete 2 rows?") && asked.body.contains("One") && asked.body.contains("Two"), asked.body)
+    let mut conn = c.db()?
+    assert_eq(sqlx::count(&mut conn, query::count("books"))?, 3, "asking deletes nothing")
+    let done = c.post("/admin/books/", #[("action", "delete"), ("confirm", "yes"), ("ids", "1"), ("ids", "2")])
+    assert_eq((done.status, test::location(done)), (303, "/admin/books/"))
+    assert(c.get("/admin/books/").body.contains("Deleted 2 rows."))
+    assert_eq(sqlx::count(&mut conn, query::count("books"))?, 1)
+    let ran = c.post("/admin/books/", #[("action", "discount"), ("ids", "3")])
+    assert_eq(ran.status, 303)
+    assert(c.get("/admin/books/").body.contains("Discounted 1 books."))
+    assert(c.get("/admin/books/3/history/").body.contains("Ran discount."))
+    assert_eq(sqlx::count(&mut conn, query::count("books").where_eq("price", 1.0))?, 1)
+    Ok(())
+}
+
+#[test]
+fn filters_narrow_by_reference_span_and_date() -> Result<(), errors::Error> {
+    let mut c = store()?
+    superuser(&mut c)?
+    for name in ["Ann", "Bo"] { assert_eq(c.post("/admin/authors/add/", #[("name", name)]).status, 303) }
+    assert_eq(add_book(&mut c, "Cheap", "1", price: "5", published: "2026-01-10T10:00").status, 303)
+    assert_eq(add_book(&mut c, "Dear", "2", price: "50", published: "2026-03-10T10:00").status, 303)
+    assert_eq(add_book(&mut c, "Middle", "2", price: "20", published: "2026-03-20T10:00").status, 303)
+    let list = c.get("/admin/books/")
+    assert(list.body.contains("f.author=2") && list.body.contains(">Bo</a>") && list.body.contains("f.price.min"), list.body)
+    assert(c.get("/admin/books/?f.author=2").body.contains("2 rows"))
+    assert(c.get("/admin/books/?f.price.min=10&f.price.max=30").body.contains("1 rows"))
+    let march = c.get("/admin/books/?f.published.from=2026-03-01&f.published.to=2026-04-01")
+    assert(march.body.contains("2 rows") && march.body.contains("Dear") && !march.body.contains("Cheap"), march.body)
+    assert(c.get("/admin/books/?f.published.from=2026-03-15&f.author=2").body.contains("1 rows"))
+    assert_eq(c.get("/admin/books/?f.price.min=lots").status, 400)
+    assert(c.get("/admin/books/?q=EAR").body.contains("1 rows"), "search finds text whatever its case")
+    Ok(())
+}
+
+#[test]
+fn a_file_is_uploaded_downloaded_and_cleared() -> Result<(), errors::Error> {
+    let mut c = store()?
+    superuser(&mut c)?
+    assert_eq(c.post("/admin/authors/add/", #[("name", "Ann")]).status, 303)
+    let form = c.get("/admin/books/add/")
+    assert(form.body.contains("enctype=\"multipart/form-data\"") && form.body.contains("type=\"file\""), form.body)
+    let png: Vec<u8> = #[0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]
+    let added = c.post_files("/admin/books/add/", #[("title", "Pictured"), ("author", "1"), ("price", "1")], #[("cover", "cover.png", png)])
+    assert_eq(added.status, 303, added.body)
+    let page = c.get("/admin/books/1/")
+    assert(page.body.contains("11 bytes") && page.body.contains("/admin/books/1/file/cover/"), page.body)
+    let got = c.get("/admin/books/1/file/cover/")
+    assert_eq(got.raw_bytes, png)
+    assert_eq((got.status, test::header(got, "content-type")), (200, "image/png"))
+    assert_eq(got.raw_bytes, png)
+    assert(test::header(got, "content-disposition").starts_with("attachment"))
+    let kept = c.post_files("/admin/books/1/", #[("title", "Pictured"), ("author", "1"), ("price", "2")], #[])
+    assert_eq(kept.status, 303, kept.body)
+    assert_eq(c.get("/admin/books/1/file/cover/").status, 200, "a file field left empty keeps the file")
+    let cleared = c.post_files("/admin/books/1/", #[("title", "Pictured"), ("author", "1"), ("price", "2"), ("cover.clear", "1")], #[])
+    assert_eq(cleared.status, 303, cleared.body)
+    assert_eq(c.get("/admin/books/1/file/cover/").status, 404)
+    Ok(())
+}
+
+#[test]
+fn the_admin_speaks_the_visitors_language() -> Result<(), errors::Error> {
+    let mut c = store("[i18n]\nlocales = [\"en\", \"de\", \"fr\"]\n")?
+    superuser(&mut c)?
+    let german = c.get_with("/admin/", #[("Accept-Language", "de-DE,de;q=0.9")])
+    assert(german.body.contains("Verwaltung") && german.body.contains("lang=\"de\""), german.body)
+    let french = c.get_with("/admin/books/add/", #[("Accept-Language", "fr")])
+    assert(french.body.contains("Ajouter une ligne à books"), french.body)
+    assert(c.get("/admin/").body.contains("Site administration"))
+    Ok(())
+}
+
+#[test]
+fn staff_reach_their_own_rows_and_what_a_rule_allows() -> Result<(), errors::Error> {
+    let mut c = store()?
+    let mut conn = c.db()?
+    let ed = auth::create_user(&mut conn, "ed", "ed@example.com", PASSWORD, is_staff: true)?
+    let other = auth::create_user(&mut conn, "fi", "fi@example.com", PASSWORD, is_staff: true)?
+    let author = sqlx::insert(&mut conn, query::insert("authors").set("name", "Ann"))?
+    let theirs = sqlx::insert(&mut conn, query::insert("books").set("title", "Theirs").set("author", author).set("owner", other))?
+    let locked = sqlx::insert(&mut conn, query::insert("books").set("title", "locked").set("author", author).set("owner", ed))?
+    for p in ["admin.books.view_own", "admin.books.change_own", "admin.books.delete_own", "admin.books.add"] { auth::grant(&mut conn, ed, p)? }
+    sign_in(&mut c, "ed")
+    let list = c.get("/admin/books/")
+    assert(list.body.contains("locked") && !list.body.contains("Theirs") && list.body.contains("1 rows"), list.body)
+    assert_eq(c.get(f"/admin/books/{theirs}/").status, 403)
+    assert_eq(c.get(f"/admin/books/{locked}/").status, 200, "a rule that allows viewing")
+    assert_eq(c.post(f"/admin/books/{locked}/", #[("title", "open"), ("author", f"{author}")]).status, 403, "a rule that refuses a change")
+    let added = c.post("/admin/books/add/", #[("title", "Mine"), ("author", f"{author}"), ("owner", f"{other}")])
+    assert_eq(added.status, 303, added.body)
+    let mine = sqlx::count(&mut conn, query::count("books").where_eq("owner", ed).where_eq("title", "Mine"))?
+    assert_eq(mine, 1, "a row added by staff who change only their own rows is theirs")
+    Ok(())
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Grant {
+    permission: String
+}
+
+#[test]
+fn groups_and_permissions_are_edited_on_the_user_and_group_pages() -> Result<(), errors::Error> {
+    let mut c = store()?
+    superuser(&mut c)?
+    assert_eq(c.post("/admin/auth_groups/add/", #[("name", "editors")]).status, 303)
+    let mut conn = c.db()?
+    let ann = auth::create_user(&mut conn, "ann", "ann@example.com", PASSWORD, is_staff: true)?
+    let page = c.get(f"/admin/auth_users/{ann}/")
+    assert(page.body.contains("name=\"group\" value=\"1\"") && page.body.contains("admin.books.change_own"), page.body)
+    let saved = c.post(f"/admin/auth_users/{ann}/", #[
+        ("username", "ann"), ("email", "ann@example.com"), ("is_active", "1"), ("is_staff", "1"), ("extras", "1")
+        ("group", "1"), ("permission", "admin.books.view"), ("other_permission", "reports.read")
+    ])
+    assert_eq(saved.status, 303, saved.body)
+    assert_eq(sqlx::count(&mut conn, query::count("auth_memberships").where_eq("user_id", ann).where_eq("group_id", 1))?, 1)
+    let mut held = sqlx::all::<Grant>(&mut conn, query::select("auth_grants").columns(#["permission"]).where_eq("user_id", ann))?.map(|g| g.permission)
+    held.sort()
+    assert_eq(held, #["admin.books.view", "reports.read"])
+    let group = c.get("/admin/auth_groups/1/")
+    assert(group.body.contains("name=\"member\" value=\"" + f"{ann}" + "\" checked") && group.body.contains("reports.read"), group.body)
+    let unknown = c.post("/admin/auth_groups/1/", #[("name", "editors"), ("extras", "1"), ("member", f"{ann}"), ("add_member", "nobody")])
+    assert(unknown.status == 400 && unknown.body.contains("No user is named nobody."), unknown.body)
+    let bo = auth::create_user(&mut conn, "bo", "bo@example.com", PASSWORD)?
+    let changed = c.post("/admin/auth_groups/1/", #[("name", "editors"), ("extras", "1"), ("add_member", "bo"), ("permission", "admin.books.add")])
+    assert_eq(changed.status, 303, changed.body)
+    assert_eq(sqlx::count(&mut conn, query::count("auth_memberships").where_eq("group_id", 1))?, 1, "ann was unticked, bo added")
+    assert_eq(sqlx::count(&mut conn, query::count("auth_memberships").where_eq("user_id", bo))?, 1)
+    assert(auth::permissions_of(&mut conn, bo)?.contains("admin.books.add"))
+    Ok(())
+}

@@ -1,0 +1,181 @@
+// Optional views many sites want: an Atom feed, a sitemap, pages written in
+// Markdown, and a zip to download.
+use {
+    std::{errors, fs, http, path}
+    std::archive::zip
+    web::{feed, markdown, sitemap}
+    crate::{paginate, urls}
+    crate::urls::Route
+    crate::views::{Ctx, HttpError, absolute, render_html}
+}
+
+/// A route that serves `GET pattern` with the Atom feed `build` creates for
+/// the request. A feed's URLs must be absolute; `views::absolute(ctx, r, path)`
+/// makes one.
+pub fn feed(pattern: String, build: Fn(http::Request, Ctx) -> Result<feed::Feed, HttpError>, name: String = "") -> Route {
+    urls::get(pattern, |r, ctx| Ok(feed::respond(build(r, ctx)?)?), name: name)
+}
+
+/// The query parameter that selects one part of a split sitemap.
+pub const SITEMAP_SECTION: String = "section"
+
+/// A route that serves `GET pattern` with a sitemap of the pages `build`
+/// lists. A page's `loc` can be a path on the site (`/blog/hello/`), which is
+/// made absolute (see `views::site_url`). If there are more pages than one
+/// sitemap holds (`web::sitemap::MAX_URLS`), they are split into parts at
+/// `pattern?section=N`, and `pattern` serves an index of the parts.
+pub fn sitemap(pattern: String, build: Fn(Ctx) -> Result<Vec<sitemap::Url>, HttpError>, name: String = "") -> Route {
+    urls::get(pattern, |r, ctx| {
+        let pages = build(ctx)?.map(|u| {
+            let mut whole = u
+            whole.loc = absolute(ctx, r, u.loc)
+            whole
+        })
+        if pages.len() <= sitemap::MAX_URLS {
+            return Ok(sitemap::respond(sitemap::xml(pages)?))
+        }
+        let parts = paginate::pages(pages.len(), sitemap::MAX_URLS)
+        let asked = r.query_pairs.iter().find(|(k, _)| k == SITEMAP_SECTION).map(|(_, v)| v)
+        let Some(text) = asked else {
+            let here = absolute(ctx, r, r.path)
+            let maps = (1..=parts).map(|n| sitemap::Url { loc: f"{here}?{SITEMAP_SECTION}={n}" }).collect::<Vec<sitemap::Url>>()
+            return Ok(sitemap::respond(sitemap::index(maps)?))
+        }
+        let Some(n) = text.to_i64().filter(|n| n >= 1 && n <= parts) else {
+            return Err(HttpError::not_found())
+        }
+        Ok(sitemap::respond(sitemap::xml(paginate::of::<sitemap::Url>(pages, n, sitemap::MAX_URLS)?.items)?))
+    }, name: name)
+}
+
+/// The pages of the routes named in `names`, which must have no captures,
+/// for a sitemap: `contrib::sitemap("sitemap.xml", |ctx| Ok(contrib::named_pages(ctx, #["home", "about"])?))`.
+pub fn named_pages(ctx: Ctx, names: Vec<String>) -> Result<Vec<sitemap::Url>, errors::Error> {
+    let mut out: Vec<sitemap::Url> = #[]
+    for name in names {
+        out.push(sitemap::Url { loc: ctx.reverse(name)? })
+    }
+    Ok(out)
+}
+
+// What a page's template can read in addition to `.html`.
+struct Page {
+    title: String
+}
+
+/// A route that serves `GET pattern` with the Markdown file `file`, rendered
+/// in the template `template`, which gets the first heading as `.title` and
+/// the page as `.html`.
+pub fn markdown_page(pattern: String, file: String, template: String, name: String = "") -> Route {
+    urls::get(pattern, |_r, ctx| render_markdown(ctx, file, template), name: name)
+}
+
+/// A route that serves `GET {prefix}<page>` with `<page>.md` from the folder
+/// `dir` or its subfolders, and `{prefix}` itself with `index.md`.
+pub fn markdown_folder(prefix: String, dir: String, template: String, name: String = "") -> Vec<Route> {
+    #[
+        urls::get(prefix, |_r, ctx| render_markdown(ctx, path::join(dir, "index.md"), template))
+        urls::get(prefix + "{page...}", |_r, ctx| {
+            let page = ctx.param("page").unwrap_or("").trim_end_matches('/')
+            // Only plain names, so a request cannot reach outside the folder.
+            if page == "" || page.split("/").any(|part| !is_page_name(part)) { return Err(HttpError::not_found()) }
+            render_markdown(ctx, path::join(dir, page + ".md"), template)
+        }, name: name)
+    ]
+}
+
+fn is_page_name(part: String) -> bool {
+    part != "" && !part.starts_with(".") && part.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+fn render_markdown(ctx: Ctx, file: String, template: String) -> Result<http::Response, HttpError> {
+    if !fs::exists(file) { return Err(HttpError::not_found()) }
+    let text = fs::read_to_string(file)?
+    let title = text.lines().find(|l| l.starts_with("# ")).map(|l| l.substring(2, l.byte_len()).trim()).unwrap_or("")
+    render_html::<Page>(ctx, template, Page { title }, #[("html", markdown::render(text))])
+}
+
+/// A zip archive named `name` containing `files` (each a path in the archive
+/// and its bytes), as a download.
+pub fn zip_download(name: String, files: Vec<(String, Vec<u8>)>) -> Result<http::Response, errors::Error> {
+    // The name is inside a quoted header value.
+    let plain = name.chars().filter(|c| c != '"' && c != '\\' && !c.is_control()).map(|c| c.to_string()).join("")
+    Ok(http::Response { status: 200, body: zip::write(files)?, content_type: "application/zip" }
+        .with_header("Content-Disposition", f"attachment; filename=\"{plain}\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, fs, path, time}
+        web::{feed, sitemap}
+        crate::{App, contrib, test}
+        crate::views::HttpError
+    }
+
+    fn client(dir: String) -> Result<test::Client, errors::Error> {
+        let mut routes = contrib::markdown_folder("docs/", path::join(dir, "docs"), "doc.html")
+        routes.push(contrib::markdown_page("about/", path::join(dir, "docs/index.md"), "doc.html"))
+        routes.push(contrib::feed("feed.xml", |_r, _ctx| Ok(feed::Feed { title: "T", url: "https://e.com/", self_url: "https://e.com/feed.xml", author: "A", entries: #[feed::Entry { title: "One", url: "https://e.com/1", updated: time::Time::from_unix(0) }] })))
+        routes.push(contrib::sitemap("sitemap.xml", |ctx| -> Result<Vec<sitemap::Url>, HttpError> {
+            let mut pages = contrib::named_pages(ctx, #["about"])?
+            pages.push(sitemap::Url { loc: "/docs/guide/start", changefreq: "monthly" })
+            Ok(pages)
+        }))
+        routes.push(contrib::sitemap("big.xml", |_ctx| Ok((1..=sitemap::MAX_URLS + 1).map(|i| sitemap::Url { loc: f"/n/{i}" }).collect::<Vec<sitemap::Url>>())))
+        routes[2].name = "about"
+        test::client(#[App { name: "docs", urls: routes, templates: dir }], "[server]\nbase_url = \"https://docs.example/\"\n")
+    }
+
+    fn folder() -> Result<fs::TempDir, errors::Error> {
+        let dir = fs::TempDir::new("wings-contrib")?
+        fs::create_dir_all(path::join(dir.path(), "docs/guide"))?
+        fs::write(path::join(dir.path(), "docs/index.md"), "# Hi & <you>\n\n*text* <script>".bytes())?
+        fs::write(path::join(dir.path(), "docs/guide/start.md"), "# Start".bytes())?
+        fs::write(path::join(dir.path(), "secret.md"), "# Secret".bytes())?
+        fs::write(path::join(dir.path(), "doc.html"), "<title>{{.title}}</title>{{.html}}".bytes())?
+        Ok(dir)
+    }
+
+    #[test]
+    fn markdown_files_are_pages_and_nothing_outside_the_folder_is() -> Result<(), errors::Error> {
+        let dir = folder()?
+        let mut c = client(dir.path())?
+        let page = "<title>Hi &amp; &lt;you&gt;</title><h1>Hi &amp; &lt;you&gt;</h1>\n<p><em>text</em> &lt;script&gt;</p>\n"
+        assert_eq(c.get("/about/").body, page)
+        assert_eq(c.get("/docs/").body, page)
+        assert_eq(c.get("/docs/guide/start").body, "<title>Start</title><h1>Start</h1>\n")
+        for missing in ["/docs/nope", "/docs/../secret", "/docs/..%2Fsecret", "/docs/guide/../../secret", "/docs/.hidden"] {
+            assert_eq(c.get(missing).status, 404, missing)
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_feed_and_a_zip_have_their_types() -> Result<(), errors::Error> {
+        let dir = folder()?
+        let mut c = client(dir.path())?
+        let feed = c.get("/feed.xml")
+        assert(feed.body.contains("<title>One</title>") && feed.content_type.starts_with("application/atom+xml"), feed.body)
+        let zip = contrib::zip_download("a\"b.zip", #[("x.txt", "hello".bytes())])?
+        assert_eq(test::header(zip, "content-disposition"), "attachment; filename=\"ab.zip\"")
+        assert_eq(zip.content_type, "application/zip")
+        Ok(())
+    }
+
+    #[test]
+    fn a_sitemap_lists_absolute_urls_and_splits_past_the_protocol_s_limit() -> Result<(), errors::Error> {
+        let dir = folder()?
+        let mut c = client(dir.path())?
+        let small = c.get("/sitemap.xml")
+        assert(small.body.contains("<loc>https://docs.example/about/</loc>"), small.body)
+        assert(small.body.contains("<loc>https://docs.example/docs/guide/start</loc><changefreq>monthly</changefreq>"), small.body)
+        let index = c.get("/big.xml")
+        assert(index.body.contains("<sitemapindex") && index.body.contains("https://docs.example/big.xml?section=2"), index.body)
+        assert(!index.body.contains("section=3"), index.body)
+        let second = c.get("/big.xml?section=2")
+        assert(second.body.contains("<loc>https://docs.example/n/50001</loc>") && !second.body.contains("/n/50000<"), second.body)
+        assert_eq(c.get("/big.xml?section=3").status, 404)
+        Ok(())
+    }
+}

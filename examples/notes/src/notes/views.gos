@@ -1,0 +1,156 @@
+use {
+    std::{errors, http, time}
+    sqlx
+    sqlx::query
+    web::{feed, form, i18n, markdown}
+    web::sitemap
+    wings::{contrib, paginate, urls, views}
+    wings::policy::{Policy, login_required}
+    wings::views::{Ctx, HttpError, redirect}
+    notes::Messages
+}
+
+pub const INDEX: String = "notes"
+pub const NOTE: String = "note"
+pub const ABOUT: String = "about"
+
+type Catalogs = Frozen<i18n::Catalogs<Messages>>
+
+pub fn urls(text: Catalogs) -> Vec<urls::Route> {
+    #[
+        urls::get("", |r, ctx| index(r, ctx, text, form::Form::<NewNote> {}), name: INDEX, policy: Policy { session: Some(true), csrf: Some(true) })
+        urls::post("", |r, ctx| create(r, ctx, text), policy: login_required())
+        urls::get("notes/{id}/", |r, ctx| show(r, ctx, text), name: NOTE, policy: Policy { session: Some(true), csrf: Some(true) })
+        urls::post("notes/{id}/delete/", delete, policy: login_required())
+        contrib::feed("feed.xml", atom)
+        contrib::sitemap("sitemap.xml", pages)
+        contrib::markdown_page("about/", "pages/about.md", "page.html", name: ABOUT)
+    ]
+}
+
+#[derive(Default)]
+struct Note {
+    id: i64
+    title: String
+    body: String
+    author: String
+    created: i64
+}
+
+struct NewNote {
+    title: String
+    body: String = ""
+}
+
+struct Line {
+    title: String
+    url: String
+    author: String
+    day: String
+}
+
+struct Index {
+    notes: Vec<Line>
+    form: form::View
+    /// The page of newer notes, and of older ones; "" where there is none.
+    newer: String
+    older: String
+}
+
+/// How many notes a page of the index shows.
+const PER_PAGE: i64 = 20
+
+fn day(note: Note, locale: String) -> Result<String, errors::Error> {
+    Ok(i18n::long_date(time::Time::from_unix_ms(note.created).civil()?, locale))
+}
+
+fn newest(ctx: Ctx) -> Result<Vec<Note>, errors::Error> {
+    let mut db = ctx.db()?
+    sqlx::all::<Note>(&mut db, query::select("notes").order_by_desc("created").limit(50))
+}
+
+fn index(r: http::Request, ctx: Ctx, text: Catalogs, typed: form::Form<NewNote>) -> Result<http::Response, HttpError> {
+    let locale = wings::i18n::locale(ctx, r)
+    let mut db = ctx.db()?
+    let page = paginate::query::<Note>(&mut db, query::select("notes").order_by_desc("created"), paginate::number(r), PER_PAGE)?
+    let mut lines: Vec<Line> = #[]
+    for note in page.items {
+        lines.push(Line { title: note.title, url: ctx.reverse(NOTE, [("id", f"{note.id}")])?, author: note.author, day: day(note, locale)? })
+    }
+    let here = ctx.reverse(INDEX)?
+    let newer = if page.has_previous { f"{here}?page={page.previous}" } else { "" }
+    let older = if page.has_next { f"{here}?page={page.next}" } else { "" }
+    wings::i18n::render::<Index, Messages>(ctx, r, "notes/index.html", Index { notes: lines, form: typed.view(), newer, older }, text)
+}
+
+fn create(r: http::Request, ctx: Ctx, text: Catalogs) -> Result<http::Response, HttpError> {
+    let mut typed = form::bind::<NewNote>(r)
+    if typed.values.get("title").unwrap_or("").trim() == "" {
+        typed.add_error("title", wings::i18n::messages::<Messages>(ctx, r, text).title_missing, code: "required")
+    }
+    let Some(note) = typed.value.filter(|_| typed.is_valid()) else { return index(r, ctx, text, typed) }
+    let author = ctx.user().map(|u| u.username).unwrap_or("")
+    let mut db = ctx.db()?
+    let id = sqlx::insert(&mut db, query::insert("notes").set("title", note.title.trim()).set("body", note.body).set("author", author).set("created", time::now()))?
+    redirect(ctx.reverse(NOTE, [("id", f"{id}")])?)
+}
+
+struct Shown {
+    title: String
+    author: String
+    day: String
+    delete_url: String
+    mine: bool
+}
+
+fn find(ctx: Ctx) -> Result<Note, HttpError> {
+    let mut db = ctx.db()?
+    let id = ctx.param_int("id").ok_or(HttpError::not_found())?
+    sqlx::optional::<Note>(&mut db, query::select("notes").where_eq("id", id))?.ok_or(HttpError::not_found())
+}
+
+fn show(r: http::Request, ctx: Ctx, text: Catalogs) -> Result<http::Response, HttpError> {
+    let note = find(ctx)?
+    let shown = Shown {
+        title: note.title
+        author: note.author
+        day: day(note, wings::i18n::locale(ctx, r))?
+        delete_url: f"{ctx.reverse(NOTE, [("id", f"{note.id}")])?}delete/"
+        mine: ctx.user().is_some_and(|u| u.username == note.author)
+    }
+    wings::i18n::render_html::<Shown, Messages>(ctx, r, "notes/note.html", shown, text, #[("html", markdown::render(note.body))])
+}
+
+fn delete(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let note = find(ctx)?
+    if !ctx.user().is_some_and(|u| u.username == note.author) { return Err(HttpError::forbidden()) }
+    let mut db = ctx.db()?
+    sqlx::exec(&mut db, query::delete("notes").where_eq("id", note.id))?
+    redirect(ctx.reverse(INDEX)?)
+}
+
+// The pages a search engine should read: the index, the about page, and
+// every note.
+fn pages(ctx: Ctx) -> Result<Vec<sitemap::Url>, HttpError> {
+    let mut out = contrib::named_pages(ctx, #[INDEX, ABOUT])?
+    let mut db = ctx.db()?
+    for note in sqlx::all::<Note>(&mut db, query::select("notes").columns(["id", "created"]))? {
+        out.push(sitemap::Url { loc: ctx.reverse(NOTE, [("id", f"{note.id}")])?, lastmod: Some(time::Time::from_unix_ms(note.created)) })
+    }
+    Ok(out)
+}
+
+fn atom(r: http::Request, ctx: Ctx) -> Result<feed::Feed, HttpError> {
+    let base = views::site_url(ctx, r)
+    let mut entries: Vec<feed::Entry> = #[]
+    for note in newest(ctx)? {
+        entries.push(feed::Entry {
+            title: note.title
+            url: base + ctx.reverse(NOTE, [("id", f"{note.id}")])?
+            updated: time::Time::from_unix_ms(note.created)
+            author: note.author
+            html: markdown::render(note.body)
+        })
+    }
+    Ok(feed::Feed { title: "Notes", url: base + "/", self_url: base + "/feed.xml", author: "Notes", entries })
+}

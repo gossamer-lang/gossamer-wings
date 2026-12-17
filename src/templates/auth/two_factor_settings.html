@@ -1,0 +1,12 @@
+{{/* extends "auth/base.html" */}}
+{{define "title"}}Sign-in codes{{end}}
+{{define "content"}}
+<h1>Sign-in codes</h1>
+{{if .error}}<p class="error">{{.error}}</p>{{end}}
+<p>Codes by email are <strong>{{if .enabled}}on{{else}}off{{end}}</strong>.</p>
+<form method="post">
+<input type="hidden" name="{{.csrf_field}}" value="{{.csrf_token}}">
+<input type="hidden" name="enabled" value="{{if .enabled}}false{{else}}true{{end}}">
+<button type="submit">Turn {{if .enabled}}off{{else}}on{{end}}</button>
+</form>
+{{end}}

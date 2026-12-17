@@ -1,0 +1,187 @@
+// A site in several languages. `[i18n]` lists them, each app stores its
+// messages in one TOML file per language, and each page is rendered in the
+// visitor's language:
+//
+//     struct Messages { title: String  empty: String }
+//
+//     pub fn app(settings: Settings) -> Result<wings::App, errors::Error> {
+//         let messages = i18n::load::<Messages>(settings, "locales/blog")?
+//         Ok(wings::App {
+//             name: "blog"
+//             urls: #[urls::get("blog/", |r, ctx| {
+//                 let t = i18n::messages(ctx, r, messages)
+//                 i18n::render(ctx, r, "blog/index.html", Index { count: t.empty }, messages)
+//             })]
+//         })
+//     }
+//
+// A template reads a message as `{{.t.title}}` and the language as
+// `{{.locale}}`. Text containing a number, a name or a date is built in the
+// view, where the compiler checks it. A missing message, or a missing file for
+// a language, stops the site at startup.
+use {
+    std::{errors, http}
+    std::encoding::json
+    std::http::cookie
+    web::i18n
+    crate::{App, sessions, state, urls, views}
+    crate::settings::Settings
+    crate::views::{Ctx, HttpError, is_local_path, redirect, render_with}
+}
+
+/// The route that stores a visitor's choice of language.
+pub const CHOOSE: String = "i18n-choose"
+
+/// The messages in the folder `dir`: a `<language>.toml` file for each
+/// language in `[i18n]`.
+pub fn load<M>(settings: Settings, dir: String) -> Result<Frozen<i18n::Catalogs<M>>, errors::Error> {
+    let texts = i18n::read_texts(dir)?
+    for locale in settings.i18n.locales {
+        if !texts.any(|t| t.0 == locale) {
+            return Err(errors::new(f"wings: [i18n] lists {locale}, but {dir} has no {locale}.toml"))
+        }
+    }
+    let listed = texts.filter(|t| settings.i18n.locales.contains(t.0))
+    Ok(Frozen::new(i18n::catalogs::<M>(listed, settings.i18n.default)?))
+}
+
+/// The language for the response to `r`: the visitor's choice, then the
+/// browser's preference, then the site's default.
+pub fn locale(ctx: Ctx, r: http::Request) -> String {
+    let i18n = ctx.site.settings.i18n
+    let chosen = state::cookie_value(r, i18n.cookie)
+    if i18n.locales.contains(chosen) { return chosen }
+    i18n::negotiate(r.header_value("accept-language"), i18n.locales).unwrap_or(i18n.default)
+}
+
+/// The messages in the language of the response to `r`.
+pub fn messages<M>(ctx: Ctx, r: http::Request, catalogs: Frozen<i18n::Catalogs<M>>) -> M {
+    catalogs.get(locale(ctx, r))
+}
+
+/// Like `views::render`, with the visitor's language as `.locale`, the site's
+/// languages as `.locales`, and the messages as `.t`.
+pub fn render<T, M>(ctx: Ctx, r: http::Request, name: String, data: T, catalogs: Frozen<i18n::Catalogs<M>>) -> Result<http::Response, HttpError> {
+    let locale = locale(ctx, r)
+    let t = json::to_value::<M>(catalogs.get(locale))?
+    Ok(described(render_with::<T>(ctx, name, data, page_values(ctx, locale, t)?)?, locale))
+}
+
+/// Like `render`, with each value in `html` inserted without escaping (see
+/// `views::render_html`).
+pub fn render_html<T, M>(ctx: Ctx, r: http::Request, name: String, data: T, catalogs: Frozen<i18n::Catalogs<M>>, html: Vec<(String, String)>) -> Result<http::Response, HttpError> {
+    let locale = locale(ctx, r)
+    let t = json::to_value::<M>(catalogs.get(locale))?
+    Ok(described(views::render_html::<T>(ctx, name, data, html, extra: page_values(ctx, locale, t)?)?, locale))
+}
+
+fn page_values(ctx: Ctx, locale: String, t: json::Value) -> Result<Vec<(String, json::Value)>, errors::Error> {
+    Ok(#[
+        ("t", t)
+        ("locale", json::Value::String(locale))
+        ("locales", json::to_value(ctx.site.settings.i18n.locales)?)
+    ])
+}
+
+// The response at the same address differs by these, which a cache needs to
+// know.
+fn described(page: http::Response, locale: String) -> http::Response {
+    page.with_header("Content-Language", locale).with_header("Vary", "Accept-Language, Cookie")
+}
+
+struct Choice {
+    locale: String
+    next: String = "/"
+}
+
+/// An app with one route, `POST {prefix}`, which stores the language in a
+/// form's `locale` field and redirects to the page in its `next` field.
+pub fn app(prefix: String = "locale/") -> App {
+    App { name: "i18n", urls: #[urls::post_with::<Choice>(prefix, choose, name: CHOOSE)] }
+}
+
+fn choose(_r: http::Request, choice: Choice, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let settings = ctx.site.settings
+    if !settings.i18n.locales.contains(choice.locale) {
+        return Err(HttpError::bad_request(f"locale: the site has no language {choice.locale}"))
+    }
+    let secure = if sessions::cookie_secure(settings) { "; Secure" } else { "" }
+    let kept = cookie::serialize(settings.i18n.cookie, choice.locale) + f"; Path=/; Max-Age=31536000; SameSite=Lax{secure}"
+    Ok(redirect(if is_local_path(choice.next) { choice.next } else { "/" })?.with_header("Set-Cookie", kept))
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, fs, http, path}
+        crate::{App, i18n, test, urls}
+        crate::settings
+    }
+
+    const SETTINGS: String = "[i18n]\ndefault = \"en\"\nlocales = [\"en\", \"de\"]\n"
+
+    struct Messages {
+        title: String
+        posts: String
+    }
+
+    struct Page {
+        line: String
+    }
+
+    fn folder() -> Result<fs::TempDir, errors::Error> {
+        let dir = fs::TempDir::new("wings-i18n")?
+        fs::write(path::join(dir.path(), "en.toml"), "title = \"Posts\"\nposts = \"posts\"".bytes())?
+        fs::write(path::join(dir.path(), "de.toml"), "title = \"Beiträge\"\nposts = \"Beiträge\"".bytes())?
+        fs::write(path::join(dir.path(), "page.html"), "<html lang=\"{{.locale}}\">{{.t.title}}: {{.line}}".bytes())?
+        Ok(dir)
+    }
+
+    fn client(dir: String) -> Result<test::Client, errors::Error> {
+        let catalogs = i18n::load::<Messages>(settings::parse(SETTINGS, {})?, dir)?
+        let blog = App {
+            name: "blog"
+            templates: dir
+            urls: #[urls::get("blog/", |r, ctx| i18n::render::<Page, Messages>(ctx, r, "page.html", Page { line: f"3 {i18n::messages::<Messages>(ctx, r, catalogs).posts}" }, catalogs))]
+        }
+        test::client(#[blog, i18n::app()], SETTINGS)
+    }
+
+    #[test]
+    fn a_page_answers_in_the_chosen_then_the_asked_for_then_the_default_language() -> Result<(), errors::Error> {
+        let dir = folder()?
+        let mut c = client(dir.path())?
+        let plain = c.get("/blog/")
+        assert_eq(plain.body, "<html lang=\"en\">Posts: 3 posts")
+        assert_eq(test::header(plain, "content-language"), "en")
+        assert(test::header(plain, "vary").contains("Accept-Language"))
+        let asked = c.request(http_get("/blog/", #[("Accept-Language", "de-AT, en;q=0.5")]))
+        assert_eq(asked.body, "<html lang=\"de\">Beiträge: 3 Beiträge")
+        let chosen = c.post("/locale/", #[("locale", "de"), ("next", "/blog/")])
+        assert_eq((chosen.status, test::location(chosen)), (303, "/blog/"))
+        assert_eq(c.get("/blog/").body, "<html lang=\"de\">Beiträge: 3 Beiträge")
+        Ok(())
+    }
+
+    fn http_get(path: String, headers: Vec<(String, String)>) -> http::Request {
+        http::Request { method: "GET", path, query: "", headers, body: "" }
+    }
+
+    #[test]
+    fn a_choice_the_site_lacks_is_refused_and_next_stays_on_the_site() -> Result<(), errors::Error> {
+        let dir = folder()?
+        let mut c = client(dir.path())?
+        assert_eq(c.post("/locale/", #[("locale", "fr")]).status, 400)
+        assert_eq(test::location(c.post("/locale/", #[("locale", "en"), ("next", "//evil.com")])), "/")
+        Ok(())
+    }
+
+    #[test]
+    fn a_listed_language_without_a_file_is_named_at_start() -> Result<(), errors::Error> {
+        let dir = folder()?
+        let s = settings::parse("[i18n]\ndefault = \"en\"\nlocales = [\"en\", \"fr\"]\n", {})?
+        assert(i18n::load::<Messages>(s, dir.path()).is_err_and(|e| f"{e}".contains("fr.toml")))
+        assert(settings::parse("[i18n]\ndefault = \"it\"\nlocales = [\"en\"]\n", {}).is_err(), "the default is one of the languages")
+        Ok(())
+    }
+}

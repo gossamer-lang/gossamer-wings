@@ -1,0 +1,48 @@
+{{/* extends "admin/base.html" */}}
+{{define "title"}}{{.title}}{{end}}
+{{define "content"}}
+<p class="crumbs"><a href="{{.home}}">{{.t.home}}</a> / <a href="{{.list_url}}">{{.label}}</a></p>
+<h1>{{.title}}</h1>
+{{if .error}}<p class="error">{{.error}}</p>{{end}}
+<div class="bar">
+{{if .history_url}}<a href="{{.history_url}}">{{.t.history}}</a>{{end}}
+{{if .password_url}}<a href="{{.password_url}}">{{.t.set_password}}</a>{{end}}
+</div>
+<form method="post" class="record"{{if .multipart}} enctype="multipart/form-data"{{end}}>
+<input type="hidden" name="{{.csrf_field}}" value="{{.csrf_token}}">
+{{range .fields}}
+<label for="f-{{.name}}"{{if .required}} class="required"{{end}}>{{.name}}</label>
+{{if eq .kind "text"}}<input type="text" id="f-{{.name}}" name="{{.name}}" value="{{.value}}">{{if .note}}<div class="note">{{.note}}</div>{{end}}
+{{else if eq .kind "uuid"}}<input type="text" id="f-{{.name}}" name="{{.name}}" value="{{.value}}" spellcheck="false">
+{{else if eq .kind "textarea"}}<textarea id="f-{{.name}}" name="{{.name}}">{{.value}}</textarea>
+{{else if eq .kind "int"}}<input type="number" step="1" id="f-{{.name}}" name="{{.name}}" value="{{.value}}">{{if .note}}<div class="note">{{.note}}</div>{{end}}
+{{else if eq .kind "float"}}<input type="number" step="any" id="f-{{.name}}" name="{{.name}}" value="{{.value}}">
+{{else if eq .kind "bool"}}<input type="checkbox" id="f-{{.name}}" name="{{.name}}" value="1"{{if .checked}} checked{{end}}>
+{{else if eq .kind "datetime"}}<input type="datetime-local" step="1" id="f-{{.name}}" name="{{.name}}" value="{{.value}}">
+{{else if eq .kind "pick"}}<select id="f-{{.name}}" name="{{.name}}"><option value="">{{$.t.choose}}</option>{{range .options}}<option value="{{.value}}"{{if .selected}} selected{{end}}>{{.label}}</option>{{end}}</select>
+{{else if eq .kind "file"}}<div class="note">{{.note}}{{if .url}} <a href="{{.url}}">{{$.t.download}}</a>{{end}}</div><input type="file" id="f-{{.name}}" name="{{.name}}">{{if .url}} <label><input type="checkbox" name="{{.name}}.clear" value="1"> {{$.t.clear}}</label>{{end}}
+{{else}}<div class="readonly" id="f-{{.name}}">{{.value}}{{if .note}} {{.note}}{{end}}{{if .url}} <a href="{{.url}}">{{$.t.download}}</a>{{end}}</div>
+{{end}}
+{{if .error}}<p class="error">{{.error}}</p>{{end}}
+{{end}}
+{{if .asks_password}}
+<label for="f-password" class="required">{{.t.password}}</label>
+<input type="password" id="f-password" name="password" autocomplete="new-password">
+{{if .password_error}}<p class="error">{{.password_error}}</p>{{end}}
+{{end}}
+{{if .extras}}<input type="hidden" name="extras" value="1">
+{{if .has_groups}}<fieldset><legend>{{.t.groups}}</legend>{{range .groups}}<label><input type="checkbox" name="group" value="{{.value}}"{{if .checked}} checked{{end}}> {{.label}}</label>{{end}}</fieldset>{{end}}
+{{if .has_members}}<fieldset><legend>{{.t.members}}</legend>{{range .members}}<label><input type="checkbox" name="member" value="{{.value}}"{{if .checked}} checked{{end}}> {{.label}}</label>{{end}}
+<label for="f-add-member">{{.t.add_member}}</label><input type="text" id="f-add-member" name="add_member"></fieldset>{{end}}
+<fieldset><legend>{{.t.permissions}}</legend>
+{{range .permissions}}{{if .label}}<h2>{{.label}}</h2>{{end}}{{range .ticks}}<label><input type="checkbox" name="permission" value="{{.value}}"{{if .checked}} checked{{end}}> {{.label}}</label>{{end}}{{end}}
+<label for="f-other-permission">{{.t.other_permission}}</label><input type="text" id="f-other-permission" name="other_permission"></fieldset>
+{{end}}
+<div class="bar">
+{{if .can_save}}<button class="button" type="submit">{{.t.save}}</button>{{end}}
+{{if .delete_url}}<a class="button danger" href="{{.delete_url}}">{{.t.delete}}</a>{{end}}
+</div>
+</form>
+{{if .related}}<h2>{{.t.related}}</h2>
+<ul>{{range .related}}<li><a href="{{.url}}">{{.label}}</a>: {{.count}}</li>{{end}}</ul>{{end}}
+{{end}}

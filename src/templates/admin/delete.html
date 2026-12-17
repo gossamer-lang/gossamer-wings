@@ -1,0 +1,19 @@
+{{/* extends "admin/base.html" */}}
+{{define "title"}}{{.title}}{{end}}
+{{define "content"}}
+<p class="crumbs"><a href="{{.home}}">{{.t.home}}</a> / <a href="{{.list_url}}">{{.label}}</a></p>
+<h1>{{.title}}</h1>
+{{if .error}}<p class="error">{{.error}}</p>{{end}}
+<table>{{range .values}}<tr><th>{{.value}}</th><td>{{.label}}</td></tr>{{end}}</table>
+{{if .takes}}<p>{{.t.delete_takes}}</p><ul>{{range .takes}}<li>{{.label}}: {{.count}}</li>{{end}}</ul>{{end}}
+{{if .clears}}<p>{{.t.delete_clears}}</p><ul>{{range .clears}}<li>{{.label}}: {{.count}}</li>{{end}}</ul>{{end}}
+{{if .blocked}}<p class="error">{{.t.delete_blocked}}</p><ul>{{range .blocked}}<li>{{.label}}: {{.count}}</li>{{end}}</ul>
+<div class="bar"><a href="{{.back_url}}">{{.t.keep_it}}</a></div>
+{{else}}
+<form method="post"{{if .bulk}} action="{{.list_url}}"{{end}}>
+<input type="hidden" name="{{.csrf_field}}" value="{{.csrf_token}}">
+{{if .bulk}}<input type="hidden" name="action" value="delete"><input type="hidden" name="confirm" value="yes">{{range .ids}}<input type="hidden" name="ids" value="{{.}}">{{end}}{{end}}
+<div class="bar"><button class="button danger" type="submit">{{.t.delete_it}}</button> <a href="{{.back_url}}">{{.t.keep_it}}</a></div>
+</form>
+{{end}}
+{{end}}

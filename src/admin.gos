@@ -1,0 +1,1909 @@
+// The admin site, where staff view and edit the site's tables in a browser.
+// It reads the tables from the apps' migrations, so every table appears
+// without extra setup; `Display` changes how a table is shown:
+//
+//     wings::main(#[auth::app(), blog::app(), admin::app(tables: #[
+//         admin::Display { table: "posts", list: #["title", "published"], search: #["title", "body"] }
+//     ])])
+//
+// Every page needs a signed-in staff user (`wings::auth`), and each action on
+// a table needs a permission: `admin.<table>.view`, `.add`, `.change`, and
+// `.delete`; a superuser has them all. A table whose `Display` sets an
+// `owner` column also uses `.view_own`, `.change_own` and `.delete_own`,
+// which apply only to the user's own rows. Each change is recorded in the
+// `admin_log` table, shown on the index and in each row's history. A column
+// that references another table is chosen from that table's rows, and before
+// a delete the admin shows what else it would delete.
+use {
+    std::{database::sql, errors, fs, http, time, uuid}
+    std::encoding::{base64, json}
+    std::http::{form, multipart}
+    std::net::url
+    sqlx
+    sqlx::migrate::{Column, Migration, OnDelete, Step, Type, column}
+    sqlx::query
+    sqlx::query::{Op, Query}
+    web::{i18n, media, validate}
+    crate::{App, auth, db, paginate, timezone, urls}
+    crate::policy::login_required
+    crate::views::{Ctx, HttpError, User, redirect, render_with}
+}
+
+/// The table that records each change made through the admin.
+pub const LOG: String = "admin_log"
+
+const INDEX: String = "admin-index"
+const LIST: String = "admin-list"
+const ADD: String = "admin-add"
+const CHANGE: String = "admin-change"
+const DELETE: String = "admin-delete"
+const HISTORY: String = "admin-history"
+const PASSWORD: String = "admin-password"
+const FILE: String = "admin-file"
+
+/// Tables the admin hides: internal tables nobody edits by hand, and the
+/// memberships and grants that the user and group pages edit. A `Display`
+/// for one of them shows it anyway.
+pub const HIDDEN_TABLES: [String; 8] = [
+    "sqlx_migrations", "wings_sessions", "wings_media_parts", "auth_tokens", "auth_failures", "auth_memberships", "auth_grants", LOG
+]
+
+/// Columns the admin never shows: secrets stored as hashes.
+const SECRET_COLUMNS: [(String, String); 2] = [("auth_users", "password"), ("auth_api_keys", "digest")]
+
+/// The session key for a notice to show on the next admin page.
+const NOTICE: String = "admin.notice"
+
+/// A row as the admin reads and writes it: each column's value, by name.
+pub type Record = Map<String, sql::Value>
+
+/// Checks a row before it is saved, the way the app would. Returns the
+/// problems with each column by name, and with the whole row under `""`. An
+/// empty map means the row is valid.
+pub type Check = Fn(Ctx, Record) -> Map<String, String>
+
+/// Whether the user may perform an action (`"view"`, `"change"` or
+/// `"delete"`) on one row their table permissions already allow. It can only
+/// restrict what the permissions allow.
+pub type RowAccess = Fn(Ctx, String, Record) -> bool
+
+/// An action staff can run on the rows they select in a table's list. `run`
+/// gets the rows and returns a message for the user.
+pub struct Action {
+    /// The name the form sends and the admin log records.
+    pub name: String
+    pub label: String
+    /// The table permission it needs: `admin.<table>.<permission>`, or
+    /// `<permission>_own` for a row the user can only act on as its owner.
+    pub permission: String = "change"
+    pub run: Fn(Ctx, Vec<Record>) -> Result<String, HttpError>
+}
+
+/// How the admin shows one table. Every part is optional.
+pub struct Display {
+    pub table: String
+    /// The name shown on pages; the table's name by default.
+    pub label: String = ""
+    /// The column used as a row's title in links, pickers, and delete pages;
+    /// the first text column by default.
+    pub title: String = ""
+    /// The columns shown in the list, in order; every column by default.
+    pub list: Vec<String> = #[]
+    /// Text columns to search; with none, the list has no search box.
+    pub search: Vec<String> = #[]
+    /// Columns the list can be filtered by: yes or no for a `Bool`, a row of
+    /// the referenced table for a reference, a range for a number or a time,
+    /// and an exact value for anything else.
+    pub filters: Vec<String> = #[]
+    /// Columns shown in the form but not editable.
+    pub readonly: Vec<String> = #[]
+    /// Columns the admin does not show.
+    pub hidden: Vec<String> = #[]
+    /// The column to sort the list by, with a leading `-` for descending
+    /// (`"-published"`); newest first by default.
+    pub ordering: String = ""
+    pub per_page: i64 = 50
+    /// The app's checks on a row before it is saved, in addition to the
+    /// admin's checks of each column's type and whether it is required.
+    pub check: Option<Check> = None
+    /// Actions staff can run on selected rows, in addition to deleting
+    /// them.
+    pub actions: Vec<Action> = #[]
+    /// The column holding the id of the `wings::auth` user who owns a row,
+    /// used by the `_own` permissions.
+    pub owner: String = ""
+    /// A per-row check, for access rules the permissions cannot express.
+    pub row_access: Option<RowAccess> = None
+}
+
+/// A table as defined by the apps' migrations.
+#[derive(Debug, PartialEq)]
+pub struct Table {
+    pub name: String
+    /// The app whose migration created it: the part of the migration's id
+    /// before the first `.`.
+    pub app: String
+    pub columns: Vec<Column>
+    /// Each set of columns that must be unique across rows.
+    pub uniques: Vec<Vec<String>>
+
+    /// The primary key column, if the table has one.
+    pub fn key(&self) -> Option<Column> {
+        self.columns.iter().find(|c| c.ty == Type::Id || c.ty == Type::UuidId)
+    }
+}
+
+/// The tables that result from applying `migrations` in order. Raw SQL steps
+/// for a single driver (`Step::Raw`) are ignored.
+pub fn schema(migrations: Vec<Migration>) -> Vec<Table> {
+    let mut tables: Vec<Table> = #[]
+    for m in migrations {
+        let app = m.id.split(".").first().unwrap_or(m.id)
+        for step in m.steps {
+            match step {
+                Step::CreateTable(name, columns) => {
+                    if !tables.any(|t| t.name == name) {
+                        tables.push(Table { name, app, columns, uniques: #[] })
+                    }
+                }
+                Step::DropTable(name) => tables = tables.filter(|t| t.name != name)
+                Step::AddColumn(name, c) => tables = tables.map(|t| {
+                    let mut out = t
+                    if t.name == name && !t.columns.any(|x| x.name == c.name) { out.columns.push(c) }
+                    out
+                })
+                Step::DropColumn(name, gone) => tables = tables.map(|t| {
+                    let mut out = t
+                    if t.name == name {
+                        out.columns = t.columns.filter(|x| x.name != gone)
+                        out.uniques = t.uniques.filter(|u| !u.contains(gone))
+                    }
+                    out
+                })
+                Step::Unique(name, cols) => tables = tables.map(|t| {
+                    let mut out = t
+                    if t.name == name && !t.uniques.contains(cols) { out.uniques.push(cols) }
+                    out
+                })
+                Step::DropUnique(name, cols) => tables = tables.map(|t| {
+                    let mut out = t
+                    if t.name == name { out.uniques = t.uniques.filter(|u| u != cols) }
+                    out
+                })
+                Step::CreateIndex(_, _) | Step::DropIndex(_, _) | Step::Raw(_, _) => ()
+            }
+        }
+    }
+    tables
+}
+
+/// The admin's table: its change log.
+pub fn migrations() -> Vec<Migration> {
+    #[Migration {
+        id: "admin.0001_initial"
+        steps: #[
+            Step::CreateTable(LOG, #[
+                column("id", Type::Id), column("at", Type::Int), column("user_id", Type::Int).references("auth_users"), column("username", Type::Text)
+                column("table_name", Type::Text), column("row_id", Type::Text), column("action", Type::Text), column("change", Type::Text)
+            ])
+            Step::CreateIndex(LOG, "table_name")
+            Step::CreateIndex(LOG, "row_id")
+        ]
+    }]
+}
+
+/// The words the admin's pages use, in one language.
+#[derive(Debug, Default, PartialEq)]
+pub struct Words {
+    site_admin: String
+    home: String
+    add: String
+    recent_actions: String
+    none_yet: String
+    no_tables: String
+    search: String
+    rows: String
+    no_rows: String
+    all: String
+    yes: String
+    no: String
+    any_date: String
+    today: String
+    past_7_days: String
+    this_month: String
+    this_year: String
+    from: String
+    to: String
+    min: String
+    max: String
+    filter: String
+    action: String
+    go: String
+    select_all: String
+    delete_selected: String
+    add_to: String
+    history: String
+    set_password: String
+    save: String
+    delete: String
+    password: String
+    correct: String
+    required: String
+    whole_number: String
+    number: String
+    datetime: String
+    uuid: String
+    taken: String
+    taken_set: String
+    no_such_row: String
+    choose: String
+    bytes: String
+    download: String
+    clear: String
+    no_file: String
+    related: String
+    delete_title: String
+    delete_rows_title: String
+    delete_takes: String
+    delete_clears: String
+    delete_blocked: String
+    delete_it: String
+    keep_it: String
+    history_of: String
+    no_history: String
+    when: String
+    who: String
+    what: String
+    groups: String
+    permissions: String
+    other_permission: String
+    members: String
+    add_member: String
+    no_user: String
+    new_password: String
+    set_it: String
+    password_of: String
+    deleted_n: String
+    log_add: String
+    log_change: String
+    log_delete: String
+    log_password: String
+    log_action: String
+    still_refers: String
+    nothing_selected: String
+}
+
+const WORDS_EN: String = comptime { fs::read_to_string("locales/admin/en.toml").unwrap() }
+const WORDS_DE: String = comptime { fs::read_to_string("locales/admin/de.toml").unwrap() }
+const WORDS_FR: String = comptime { fs::read_to_string("locales/admin/fr.toml").unwrap() }
+const WORDS_ES: String = comptime { fs::read_to_string("locales/admin/es.toml").unwrap() }
+
+/// The admin's text in each language it is translated into, English first.
+pub fn words() -> Result<i18n::Catalogs<Words>, errors::Error> {
+    i18n::catalogs::<Words>(#[("en", WORDS_EN), ("de", WORDS_DE), ("fr", WORDS_FR), ("es", WORDS_ES)], "en")
+}
+
+// The admin's configuration, which each view reads.
+struct Config {
+    tables: Vec<Display>
+    hide: Vec<String>
+    words: Frozen<i18n::Catalogs<Words>>
+}
+
+/// The admin site under `prefix`, showing the apps' tables except those in
+/// `hide`, each as its `Display` in `tables` describes. Also add
+/// `wings::auth::app()`, since the admin needs its users. The pages use each
+/// language in `[i18n] locales` that the admin is translated into, and
+/// English otherwise.
+pub fn app(prefix: String = "admin/", tables: Vec<Display> = #[], hide: Vec<String> = #[]) -> App {
+    // The translations are built into the program, and a test reads every
+    // language, so they always decode.
+    let catalogs = match words() {
+        Ok(c) => c
+        Err(e) => panic(f"wings::admin: the admin's words: {e}")
+    }
+    let config = Config { tables, hide, words: Frozen::new(catalogs) }
+    let staff = login_required(staff: true)
+    App {
+        name: "admin"
+        migrations: migrations()
+        urls: urls::include(prefix, #[
+            urls::get("", |r, ctx| index_view(config, r, ctx), name: INDEX, policy: staff)
+            urls::path("{table}/", |r, ctx| list_view(config, r, ctx), name: LIST, policy: staff)
+            urls::path("{table}/add/", |r, ctx| add_view(config, r, ctx), name: ADD, policy: staff)
+            urls::path("{table}/{id}/", |r, ctx| change_view(config, r, ctx), name: CHANGE, policy: staff)
+            urls::path("{table}/{id}/delete/", |r, ctx| delete_view(config, r, ctx), name: DELETE, policy: staff)
+            urls::get("{table}/{id}/history/", |r, ctx| history_view(config, r, ctx), name: HISTORY, policy: staff)
+            urls::path("{table}/{id}/password/", |r, ctx| password_view(config, r, ctx), name: PASSWORD, policy: staff)
+            urls::get("{table}/{id}/file/{column}/", |r, ctx| file_view(config, r, ctx), name: FILE, policy: staff)
+        ])
+        default_templates: #[
+            ("admin/base.html", BASE_PAGE)
+            ("admin/index.html", INDEX_PAGE)
+            ("admin/list.html", LIST_PAGE)
+            ("admin/form.html", FORM_PAGE)
+            ("admin/delete.html", DELETE_PAGE)
+            ("admin/history.html", HISTORY_PAGE)
+            ("admin/password.html", PASSWORD_PAGE)
+        ]
+    }
+}
+
+const BASE_PAGE: String = comptime { fs::read_to_string("templates/admin/base.html").unwrap() }
+const INDEX_PAGE: String = comptime { fs::read_to_string("templates/admin/index.html").unwrap() }
+const LIST_PAGE: String = comptime { fs::read_to_string("templates/admin/list.html").unwrap() }
+const FORM_PAGE: String = comptime { fs::read_to_string("templates/admin/form.html").unwrap() }
+const DELETE_PAGE: String = comptime { fs::read_to_string("templates/admin/delete.html").unwrap() }
+const HISTORY_PAGE: String = comptime { fs::read_to_string("templates/admin/history.html").unwrap() }
+const PASSWORD_PAGE: String = comptime { fs::read_to_string("templates/admin/password.html").unwrap() }
+
+// A table the admin shows, with its display settings.
+struct Shown {
+    table: Table
+    display: Display
+    /// The primary key column; `None` for a table without one, whose rows
+    /// are listed but not opened.
+    key: Option<Column>
+
+    fn name(&self) -> String { self.table.name }
+
+    fn label(&self) -> String {
+        if self.display.label != "" { self.display.label } else { self.table.name }
+    }
+
+    fn visible(&self) -> Vec<Column> {
+        self.table.columns.filter(|c| !self.hides(c.name))
+    }
+
+    fn hides(&self, name: String) -> bool {
+        self.display.hidden.contains(name) || SECRET_COLUMNS.iter().any(|(t, c)| t == self.table.name && c == name)
+    }
+
+    fn listed(&self) -> Vec<Column> {
+        if self.display.list.is_empty() {
+            return self.visible()
+        }
+        self.display.list.filter_map(|name| self.visible().iter().find(|c| c.name == name))
+    }
+
+    fn column(&self, name: String) -> Option<Column> {
+        self.visible().iter().find(|c| c.name == name)
+    }
+
+    fn editable(&self, c: Column) -> bool {
+        !self.display.readonly.contains(c.name) && c.ty != Type::Id && c.ty != Type::UuidId
+    }
+
+    fn key_name(&self) -> String {
+        self.key.map(|k| k.name).unwrap_or("")
+    }
+
+    /// The column used as a row's title.
+    fn title_column(&self) -> String {
+        if self.display.title != "" && self.column(self.display.title).is_some() {
+            return self.display.title
+        }
+        let texts = self.visible().filter(|c| c.ty == Type::Text)
+        match texts.iter().find(|c| c.required).or_else(|| texts.first()) {
+            Some(c) => c.name
+            None => self.key_name()
+        }
+    }
+
+    /// Whether a form for the table sends files.
+    fn sends_files(&self) -> bool {
+        self.visible().any(|c| c.ty == Type::Bytes && self.editable(c))
+    }
+}
+
+// Every table `config` shows, in migration order.
+fn shown_tables(ctx: Ctx, config: Config) -> Vec<Shown> {
+    let mut out: Vec<Shown> = #[]
+    for t in schema(ctx.site.migrations) {
+        let display = config.tables.iter().find(|d| d.table == t.name)
+        let hidden = config.hide.contains(t.name) || (HIDDEN_TABLES.contains(t.name) && display.is_none())
+        if hidden {
+            continue
+        }
+        out.push(Shown { table: t, display: display.unwrap_or(Display { table: t.name }), key: t.key() })
+    }
+    out
+}
+
+// How `t` is shown: as `config` sets, or with defaults for a hidden table,
+// which a reference can still point to.
+fn shown_as(config: Config, t: Table) -> Shown {
+    let display = config.tables.iter().find(|d| d.table == t.name).unwrap_or(Display { table: t.name })
+    Shown { table: t, display, key: t.key() }
+}
+
+// The table in the request's `{table}`, if the user may `action` some of its
+// rows.
+fn shown_table(ctx: Ctx, config: Config, action: String) -> Result<Shown, HttpError> {
+    let name = ctx.param("table").unwrap_or("")
+    let Some(s) = shown_tables(ctx, config).iter().find(|s| s.table.name == name) else {
+        return Err(HttpError::not_found())
+    }
+    if !may(ctx, s, action) {
+        return Err(HttpError::forbidden())
+    }
+    Ok(s)
+}
+
+fn user(ctx: Ctx) -> User {
+    ctx.user().unwrap_or(User {})
+}
+
+// Whether the user may take `action` on every row of `s`.
+fn may_all(ctx: Ctx, s: Shown, action: String) -> bool {
+    user(ctx).has_perm(f"admin.{s.name()}.{action}")
+}
+
+// Whether the user may `action` only their own rows of `s`, not every
+// row.
+fn may_own(ctx: Ctx, s: Shown, action: String) -> bool {
+    s.display.owner != "" && #["view", "change", "delete"].contains(action) && user(ctx).has_perm(f"admin.{s.name()}.{action}_own")
+}
+
+// Whether the user may take `action` on some rows of `s`.
+fn may(ctx: Ctx, s: Shown, action: String) -> bool {
+    may_all(ctx, s, action) || may_own(ctx, s, action)
+}
+
+// Whether the user may take `action` on `row` of `s`.
+fn may_row(ctx: Ctx, s: Shown, action: String, row: Record) -> bool {
+    let allowed = may_all(ctx, s, action) || (may_own(ctx, s, action) && owns(ctx, s, row))
+    allowed && s.display.row_access.map(|f| f(ctx, action, row)).unwrap_or(true)
+}
+
+fn owns(ctx: Ctx, s: Shown, row: Record) -> bool {
+    match row.get(s.display.owner) {
+        Some(sql::Value::Int(n)) => n == user(ctx).id
+        _ => false
+    }
+}
+
+// The rows `q` returns, each column by name.
+fn read(conn: &mut db::Db, q: Query) -> Result<Vec<Record>, errors::Error> {
+    let text, args = q.render(conn.dialect())?
+    let mut rows = conn.fetch(text, args)?
+    let names = rows.columns()
+    let mut out: Vec<Record> = #[]
+    while let Some(row) = rows.next_row()? {
+        let mut values: Record = {}
+        for name in names { values[name] = row.value(name)? }
+        out.push(values)
+    }
+    Ok(out)
+}
+
+// The request's `{id}` as the key column's value.
+fn key_value(s: Shown, ctx: Ctx) -> Result<sql::Value, HttpError> {
+    key_of(s, ctx.param("id").unwrap_or("")).ok_or_else(HttpError::not_found)
+}
+
+fn key_of(s: Shown, text: String) -> Option<sql::Value> {
+    match s.key {
+        Some(k) if k.ty == Type::Id => text.to_i64().map(|n| sql::Value::Int(n))
+        Some(_) if uuid::is_valid(text) => Some(sql::Value::Text(text.to_lowercase()))
+        _ => None
+    }
+}
+
+// The row in the request, if the user may `action` it.
+fn find_row(ctx: Ctx, conn: &mut db::Db, s: Shown, key: sql::Value, action: String) -> Result<Record, HttpError> {
+    let found = read(conn, query::select(s.name()).where_eq(s.key_name(), key))?
+    let row = found.first().ok_or_else(HttpError::not_found)?
+    if !may_row(ctx, s, action, row) {
+        return Err(HttpError::forbidden())
+    }
+    Ok(row)
+}
+
+fn key_text(v: sql::Value) -> String {
+    match v {
+        sql::Value::Int(n) => f"{n}"
+        sql::Value::Text(t) => t
+        _ => ""
+    }
+}
+
+// The bytes in `v`: a binary value, or base64 text in a database without a
+// binary type.
+fn bytes_of(conn: &mut db::Db, v: sql::Value) -> Vec<u8> {
+    match v {
+        sql::Value::Blob(b) => b
+        sql::Value::Text(t) if conn.dialect().bytes_as_text => base64::decode(t).unwrap_or(#[])
+        _ => #[]
+    }
+}
+
+// `v` from a column of type `ty`, formatted for display.
+fn shown_value(ctx: Ctx, r: http::Request, w: Words, v: sql::Value, ty: Type) -> String {
+    match v {
+        sql::Value::Null => ""
+        sql::Value::Bool(b) => if b { w.yes } else { w.no }
+        sql::Value::Int(n) => f"{n}"
+        sql::Value::Float(x) => f"{x}"
+        sql::Value::Text(t) if ty == Type::DateTime => instant(t).and_then(|at| timezone::show(ctx, r, at, "%Y-%m-%d %H:%M:%S %Z").ok()).unwrap_or(t)
+        sql::Value::Text(t) if ty == Type::Bytes => w.bytes.replace("%d", f"{base64::decode(t).map(|b| b.len()).unwrap_or(0)}")
+        sql::Value::Text(t) => t
+        sql::Value::Blob(b) => w.bytes.replace("%d", f"{b.len()}")
+    }
+}
+
+// Whether a column of type `ty` has the same value in `a` and `b`. A database
+// may store a time in a different format than it was given, so times are
+// compared as moments.
+fn same(a: Option<sql::Value>, b: Option<sql::Value>, ty: Type) -> bool {
+    if ty == Type::DateTime && let Some(sql::Value::Text(x)) = a && let Some(sql::Value::Text(y)) = b &&
+        let Some(first) = instant(x) && let Some(second) = instant(y)
+    {
+        return first.unix_ms() == second.unix_ms()
+    }
+    a == b
+}
+
+fn instant(text: String) -> Option<time::Time> {
+    time::Time::parse_rfc3339(text).ok()
+}
+
+// The initial value of a form field for `v`.
+fn field_value(ctx: Ctx, r: http::Request, v: sql::Value, ty: Type) -> String {
+    match v {
+        sql::Value::Null | sql::Value::Bool(_) | sql::Value::Blob(_) => ""
+        sql::Value::Int(n) => f"{n}"
+        sql::Value::Float(x) => f"{x}"
+        sql::Value::Text(t) if ty == Type::DateTime => instant(t).and_then(|at| timezone::show(ctx, r, at, DATETIME_FIELD).ok()).unwrap_or(t)
+        sql::Value::Text(_) if ty == Type::Bytes => ""
+        sql::Value::Text(t) => t
+    }
+}
+
+/// How a `datetime-local` field writes a time.
+const DATETIME_FIELD: String = "%Y-%m-%dT%H:%M:%S"
+
+// The value of `text`, sent for a column of type `ty`, or what is wrong with
+// it. An unchecked checkbox sends nothing, so a `Bool` checks whether the
+// field was sent.
+fn parsed(ctx: Ctx, r: http::Request, w: Words, text: String, sent: bool, ty: Type) -> Result<sql::Value, String> {
+    let blank = text.trim() == ""
+    match ty {
+        Type::Bool => Ok(sql::Value::Bool(sent && !#["", "0", "false", "off", "no"].contains(text.trim().to_lowercase())))
+        Type::Text => Ok(sql::Value::Text(text))
+        Type::Int | Type::Float | Type::DateTime | Type::Uuid if blank => Ok(sql::Value::Null)
+        Type::Int => text.trim().to_i64().map(|n| sql::Value::Int(n)).ok_or(w.whole_number)
+        Type::Float => text.trim().to_f64().map(|x| sql::Value::Float(x)).ok_or(w.number)
+        Type::DateTime => {
+            let read = timezone::parse(ctx, r, DATETIME_FIELD, text.trim()).or_else(|_| timezone::parse(ctx, r, "%Y-%m-%dT%H:%M", text.trim()))
+            match read {
+                Ok(at) => at.utc().format_rfc3339().map(|t| sql::Value::Text(t)).map_err(|e| f"{e}")
+                Err(_) => Err(w.datetime)
+            }
+        }
+        Type::Uuid => if uuid::is_valid(text.trim()) { Ok(sql::Value::Text(text.trim().to_lowercase())) } else { Err(w.uuid) }
+        Type::Id | Type::UuidId | Type::Bytes => Err(w.correct)
+    }
+}
+
+// What a form sent: its fields, each with all of its values, and its files.
+// A form that sends a file is multipart.
+struct Sent {
+    fields: Map<String, Vec<String>> = {}
+    files: Map<String, Vec<u8>> = {}
+
+    fn get(&self, name: String) -> String {
+        self.fields.get(name).and_then(|vs| vs.first()).unwrap_or("")
+    }
+
+    fn has(&self, name: String) -> bool { self.fields.contains(name) }
+
+    fn all(&self, name: String) -> Vec<String> { self.fields.get(name).unwrap_or(#[]) }
+}
+
+fn sent(r: http::Request) -> Sent {
+    let mut out = Sent {}
+    let content_type = r.header_value("content-type")
+    if content_type.to_lowercase().starts_with("multipart/form-data") {
+        for p in multipart::parse(r.raw_body, multipart::boundary(content_type)) {
+            if p.filename != "" {
+                if !p.content.is_empty() { out.files[p.name] = p.content }
+            } else {
+                let mut values = out.fields.get(p.name).unwrap_or(#[])
+                values.push(String::from_utf8(p.content).unwrap_or(""))
+                out.fields[p.name] = values
+            }
+        }
+        return out
+    }
+    for (name, value) in form::Form::parse(r.body).pairs {
+        let mut values = out.fields.get(name).unwrap_or(#[])
+        values.push(value)
+        out.fields[name] = values
+    }
+    out
+}
+
+// The text for the language of the response to `r`.
+fn words_for(ctx: Ctx, r: http::Request, config: Config) -> Words {
+    config.words.get(crate::i18n::locale(ctx, r))
+}
+
+// Renders `name` with `data`, the translated text, and any notice from the
+// previous page.
+fn page<T>(ctx: Ctx, r: http::Request, config: Config, name: String, data: T, status: i64 = 200) -> Result<http::Response, HttpError> {
+    let w = words_for(ctx, r, config)
+    let notice = ctx.session(NOTICE).unwrap_or("")
+    if notice != "" { ctx.remove_session(NOTICE)? }
+    let home = ctx.reverse(INDEX)?
+    let mut out = render_with::<T>(ctx, name, data, #[
+        ("t", json::to_value(w)?)
+        ("home", json::Value::String(home))
+        ("username", json::Value::String(user(ctx).username))
+        ("notice", json::Value::String(notice))
+        ("locale", json::Value::String(crate::i18n::locale(ctx, r)))
+    ])?
+    out.status = status
+    Ok(out)
+}
+
+struct TableLink {
+    label: String
+    url: String
+    add_url: String
+}
+
+struct AppGroup {
+    name: String
+    tables: Vec<TableLink>
+}
+
+struct LogLine {
+    at: String
+    username: String
+    table: String
+    row: String
+    url: String
+    /// What was done, in the visitor's language.
+    what: String
+}
+
+struct IndexPage {
+    apps: Vec<AppGroup>
+    recent: Vec<LogLine>
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Entry {
+    id: i64
+    at: i64
+    username: String
+    table_name: String
+    row_id: String
+    action: String
+    change: String
+}
+
+fn log_lines(ctx: Ctx, r: http::Request, w: Words, entries: Vec<Entry>, tables: Vec<Shown>) -> Vec<LogLine> {
+    entries.map(|e| {
+        let open = e.action != "delete" && tables.any(|s| s.table.name == e.table_name)
+        LogLine {
+            at: timezone::show(ctx, r, time::Time::from_unix_ms(e.at), "%Y-%m-%d %H:%M %Z").unwrap_or("")
+            username: e.username
+            table: e.table_name
+            row: e.row_id
+            url: if open { ctx.reverse(CHANGE, [("table", e.table_name), ("id", e.row_id)]).unwrap_or("") } else { "" }
+            what: match e.action {
+                "add" => w.log_add
+                "change" => w.log_change.replace("%s", e.change)
+                "delete" => w.log_delete
+                "password" => w.log_password
+                other => w.log_action.replace("%s", other)
+            }
+        }
+    })
+}
+
+fn index_view(config: Config, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let tables = shown_tables(ctx, config)
+    let mut apps: Vec<AppGroup> = #[]
+    for s in tables {
+        if !may(ctx, s, "view") {
+            continue
+        }
+        let link = TableLink {
+            label: s.label()
+            url: ctx.reverse(LIST, [("table", s.name())])?
+            add_url: if s.key.is_some() && may(ctx, s, "add") { ctx.reverse(ADD, [("table", s.name())])? } else { "" }
+        }
+        match apps.iter().position(|g| g.name == s.table.app) {
+            Some(i) => apps[i].tables.push(link)
+            None => apps.push(AppGroup { name: s.table.app, tables: #[link] })
+        }
+    }
+    let mut conn = ctx.db()?
+    // The log covers every table, so it only shows entries for tables the user
+    // can fully view.
+    let seen = tables.filter(|s| may_all(ctx, s, "view")).map(|s| s.name())
+    let recent = if seen.is_empty() {
+        #[]
+    } else {
+        sqlx::all::<Entry>(&mut conn, query::select(LOG).any(seen.map(|t| query::compare("table_name", Op::Eq, t))).order_by_desc("id").limit(10))?
+    }
+    let w = words_for(ctx, r, config)
+    page::<IndexPage>(ctx, r, config, "admin/index.html", IndexPage { apps, recent: log_lines(ctx, r, w, recent, tables) })
+}
+
+// A column that references another table, with that table's display
+// settings and the referenced column.
+struct Link {
+    target: Shown
+    column: String
+}
+
+// What column `c` refers to, if anything.
+fn link_of(ctx: Ctx, config: Config, c: Column) -> Option<Link> {
+    let r = c.references?
+    let t = schema(ctx.site.migrations).iter().find(|t| t.name == r.table)?
+    let target = shown_as(config, t)
+    let column = if r.column != "" { r.column } else { target.key_name() }
+    if column == "" { return None }
+    Some(Link { target, column })
+}
+
+// The most rows a reference field lists to choose from; above that, the
+// value is typed in.
+const PICKABLE: i64 = 200
+
+struct Pick {
+    value: String
+    label: String
+    selected: bool
+}
+
+// The rows of `link`'s table a reference can choose from, if there are few
+// enough to list: each value with the row's title.
+fn choices(conn: &mut db::Db, link: Link, current: String) -> Result<Option<Vec<Pick>>, errors::Error> {
+    let t = link.target
+    if sqlx::count(conn, query::count(t.name()))? > PICKABLE {
+        return Ok(None)
+    }
+    let title = t.title_column()
+    let rows = read(conn, query::select(t.name()).columns(#[link.column, title]).order_by(title))?
+    Ok(Some(rows.map(|row| {
+        let value = key_text(row.get(link.column).unwrap_or(sql::Value::Null))
+        Pick { value, label: key_text(row.get(title).unwrap_or(sql::Value::Null)), selected: value == current }
+    })))
+}
+
+// The title of each row of `link`'s table that `values` refer to, keyed by
+// value.
+fn titles(conn: &mut db::Db, link: Link, values: Vec<sql::Value>) -> Result<Map<String, String>, errors::Error> {
+    let mut out: Map<String, String> = {}
+    let wanted = values.filter(|v| v != sql::Value::Null)
+    if wanted.is_empty() { return Ok(out) }
+    let title = link.target.title_column()
+    let conds = wanted.map(|v| query::compare(link.column, Op::Eq, v))
+    for row in read(conn, query::select(link.target.name()).columns(#[link.column, title]).any(conds))? {
+        out[key_text(row.get(link.column).unwrap_or(sql::Value::Null))] = key_text(row.get(title).unwrap_or(sql::Value::Null))
+    }
+    Ok(out)
+}
+
+struct Header {
+    label: String
+    url: String
+    /// "asc" or "desc" for the column the list is sorted by, "" otherwise.
+    order: String
+}
+
+struct Cell {
+    text: String
+    url: String
+}
+
+struct ListRow {
+    key: String
+    url: String
+    /// Whether the row may be picked for an action.
+    pickable: bool
+    cells: Vec<Cell>
+}
+
+struct Choice {
+    label: String
+    url: String
+    active: bool
+}
+
+struct Filter {
+    label: String
+    /// "choices", "span", "dates" or "value".
+    kind: String
+    choices: Vec<Choice>
+    name: String
+    value: String
+    /// The two ends of a span, by their field names and values.
+    low_name: String
+    low: String
+    high_name: String
+    high: String
+}
+
+struct PageLink {
+    number: i64
+    url: String
+    current: bool
+    gap: bool
+}
+
+struct ActionChoice {
+    name: String
+    label: String
+}
+
+struct Kept {
+    name: String
+    value: String
+}
+
+struct ListPage {
+    label: String
+    add_url: String
+    searchable: bool
+    search: String
+    action: String
+    headers: Vec<Header>
+    rows: Vec<ListRow>
+    filters: Vec<Filter>
+    kept: Vec<Kept>
+    count: i64
+    pages: Vec<PageLink>
+    has_pages: bool
+    actions: Vec<ActionChoice>
+    error: String
+}
+
+// The list's query string with `changes` applied: each `(key, value)` sets
+// that key, and an empty value removes it. The page resets to the first unless
+// a change sets it.
+fn with_query(r: http::Request, changes: Vec<(String, String)>) -> String {
+    let mut pairs = r.query_pairs.filter(|(k, _)| !changes.any(|(c, _)| c == k) && k != paginate::PARAM)
+    for (k, v) in changes {
+        if v != "" { pairs.push((k, v)) }
+    }
+    if pairs.is_empty() { r.path } else { r.path + "?" + pairs.map(|(k, v)| f"{url::query_escape(k)}={url::query_escape(v)}").join("&") }
+}
+
+fn query_value(r: http::Request, key: String) -> String {
+    r.query_pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v).unwrap_or("")
+}
+
+const FILTER_PREFIX: String = "f."
+
+// The ranges a time filter offers: each label with its first day and the
+// day after its last, in the visitor's time zone.
+fn date_spans(ctx: Ctx, r: http::Request, w: Words) -> Result<Vec<(String, String, String)>, errors::Error> {
+    let now = timezone::local(ctx, r, time::Time::now())
+    let civil = now.civil()?
+    let day = |t: time::Time| t.format("%Y-%m-%d").unwrap_or("")
+    let tomorrow = now.add_date(0, 0, 1).unwrap_or(now)
+    let first_of_month = now.add_date(0, 0, 1 - civil.day).unwrap_or(now)
+    let first_of_year = now.add_date(0, 1 - civil.month, 1 - civil.day).unwrap_or(now)
+    Ok(#[
+        (w.any_date, "", "")
+        (w.today, day(now), day(tomorrow))
+        (w.past_7_days, day(now.add_date(0, 0, -6).unwrap_or(now)), day(tomorrow))
+        (w.this_month, day(first_of_month), day(tomorrow))
+        (w.this_year, day(first_of_year), day(tomorrow))
+    ])
+}
+
+// The value of `text`, sent as one end of a range over a column of type
+// `ty`. A day means its start in the visitor's time zone.
+fn span_end(ctx: Ctx, r: http::Request, w: Words, text: String, ty: Type) -> Result<sql::Value, String> {
+    if ty != Type::DateTime {
+        return parsed(ctx, r, w, text, true, ty)
+    }
+    match timezone::parse(ctx, r, "%Y-%m-%d %H:%M", text.trim() + " 00:00") {
+        Ok(at) => at.utc().format_rfc3339().map(|t| sql::Value::Text(t)).map_err(|e| f"{e}")
+        Err(_) => Err(w.datetime)
+    }
+}
+
+// The conditions from the request's filters on `s`, and the filters the
+// page shows.
+fn filters_of(ctx: Ctx, config: Config, conn: &mut db::Db, r: http::Request, w: Words, s: Shown) -> Result<(Vec<(String, Op, sql::Value)>, Vec<Filter>), HttpError> {
+    let mut conds: Vec<(String, Op, sql::Value)> = #[]
+    for c in s.visible().filter(|c| c.ty != Type::Bytes) {
+        let key = FILTER_PREFIX + c.name
+        let value = query_value(r, key)
+        if value != "" {
+            match parsed(ctx, r, w, value, true, c.ty) {
+                Ok(v) => conds.push((c.name, Op::Eq, v))
+                Err(e) => return Err(HttpError::bad_request(f"{c.name}: {e}"))
+            }
+        }
+        for (suffix, op) in #[(".from", Op::Ge), (".min", Op::Ge), (".to", Op::Lt), (".max", Op::Le)] {
+            let end = query_value(r, key + suffix)
+            if end == "" { continue }
+            match span_end(ctx, r, w, end, c.ty) {
+                Ok(v) => conds.push((c.name, op, v))
+                Err(e) => return Err(HttpError::bad_request(f"{c.name}: {e}"))
+            }
+        }
+    }
+    let mut shown: Vec<Filter> = #[]
+    for name in s.display.filters {
+        let Some(c) = s.column(name) else { continue }
+        let key = FILTER_PREFIX + name
+        let value = query_value(r, key)
+        let mut f = Filter { label: name, kind: "value", choices: #[], name: key, value, low_name: "", low: "", high_name: "", high: "" }
+        let link = link_of(ctx, config, c)
+        let picks = match link {
+            Some(l) => choices(conn, l, value)?
+            None => None
+        }
+        if c.ty == Type::Bool {
+            f.kind = "choices"
+            f.choices = #[(w.all, ""), (w.yes, "1"), (w.no, "0")].map(|(label, v)| Choice { label, url: with_query(r, #[(key, v)]), active: value == v })
+        } else if let Some(options) = picks {
+            f.kind = "choices"
+            f.choices = #[Choice { label: w.all, url: with_query(r, #[(key, "")]), active: value == "" }]
+            f.choices.extend(options.map(|o| Choice { label: o.label, url: with_query(r, #[(key, o.value)]), active: o.selected }))
+        } else if c.ty == Type::DateTime {
+            f.kind = "dates"
+            let from = query_value(r, key + ".from")
+            let to = query_value(r, key + ".to")
+            f.choices = date_spans(ctx, r, w)?.map(|(label, a, b)| Choice { label, url: with_query(r, #[(key + ".from", a), (key + ".to", b)]), active: from == a && to == b })
+            f.low_name = key + ".from"
+            f.low = from
+            f.high_name = key + ".to"
+            f.high = to
+        } else if c.ty == Type::Int || c.ty == Type::Float {
+            f.kind = "span"
+            f.low_name = key + ".min"
+            f.low = query_value(r, key + ".min")
+            f.high_name = key + ".max"
+            f.high = query_value(r, key + ".max")
+        }
+        shown.push(f)
+    }
+    Ok((conds, shown))
+}
+
+fn list_view(config: Config, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let s = shown_table(ctx, config, "view")?
+    let w = words_for(ctx, r, config)
+    let mut conn = ctx.db()?
+    if r.method == "POST" {
+        return run_action(config, r, ctx, s, w, &mut conn)
+    }
+    listing(config, r, ctx, s, w, &mut conn, "")
+}
+
+fn listing(config: Config, r: http::Request, ctx: Ctx, s: Shown, w: Words, conn: &mut db::Db, error: String) -> Result<http::Response, HttpError> {
+    let columns = s.listed()
+    let mut q = query::select(s.name())
+    if !may_all(ctx, s, "view") {
+        q = q.where_eq(s.display.owner, user(ctx).id)
+    }
+    let conds, filters = filters_of(ctx, config, conn, r, w, s)?
+    for (name, op, v) in conds { q = q.filter(name, op, v) }
+    let order = query_value(r, "o")
+    let wanted = if order != "" { order } else if s.display.ordering != "" { s.display.ordering } else if s.key.is_some() { "-" + s.key_name() } else { "" }
+    let descending = wanted.starts_with("-")
+    let sort_column = wanted.trim_start_matches('-')
+    if s.table.columns.any(|c| c.name == sort_column) {
+        q = if descending { q.order_by_desc(sort_column) } else { q.order_by(sort_column) }
+    }
+    let search = query_value(r, "q").trim()
+    let d = conn.dialect()
+    let searchable = !s.display.search.is_empty() && (d.ilike != "" || d.caps.like) && (d.caps.or || s.display.search.len() == 1)
+    if search != "" && searchable {
+        let op = if d.ilike != "" { Op::ILike } else { Op::Like }
+        let pattern = query::contains_pattern(search)
+        q = q.any(s.display.search.map(|c| query::compare(c, op, pattern)))
+    }
+    let per_page = s.display.per_page.max(1)
+    let count = sqlx::count(conn, q.counted())?
+    let number = paginate::clamp(paginate::number(r), count, per_page)
+    let items = read(conn, q.limit(per_page).offset((number - 1) * per_page))?
+    let page_of = paginate::page::<Record>(items, count, number, per_page)
+    // Each reference shows the title of the row it points to.
+    let mut named: Map<String, Map<String, String>> = {}
+    for c in columns {
+        if let Some(link) = link_of(ctx, config, c) {
+            named[c.name] = titles(conn, link, page_of.items.map(|row| row.get(c.name).unwrap_or(sql::Value::Null)))?
+        }
+    }
+    let headers = columns.map(|c| {
+        let now = if sort_column == c.name { if descending { "desc" } else { "asc" } } else { "" }
+        let next = if now == "asc" { "-" + c.name } else { c.name }
+        Header { label: c.name, url: with_query(r, #[("o", next)]), order: now }
+    })
+    let rows = page_of.items.map(|row| {
+        let key = s.key.and_then(|k| row.get(k.name)).map(key_text).unwrap_or("")
+        let opens = key != "" && may_row(ctx, s, "view", row)
+        ListRow {
+            key
+            url: if opens { ctx.reverse(CHANGE, [("table", s.name()), ("id", key)]).unwrap_or("") } else { "" }
+            pickable: opens
+            cells: columns.map(|c| cell(ctx, config, r, w, c, row.get(c.name).unwrap_or(sql::Value::Null), named.get(c.name).unwrap_or({})))
+        }
+    })
+    let mut actions: Vec<ActionChoice> = #[]
+    if s.key.is_some() && may(ctx, s, "delete") { actions.push(ActionChoice { name: "delete", label: w.delete_selected }) }
+    for a in s.display.actions {
+        if s.key.is_some() && may(ctx, s, a.permission) { actions.push(ActionChoice { name: a.name, label: a.label }) }
+    }
+    let pages = page_of.links.map(|l| PageLink { number: l.number, url: if l.gap { "" } else { with_query(r, #[(paginate::PARAM, f"{l.number}")]) }, current: l.current, gap: l.gap })
+    // The search and filter forms keep the list's other parameters.
+    let kept = r.query_pairs.filter(|(k, _)| k != "q" && k != paginate::PARAM).map(|(k, v)| Kept { name: k, value: v })
+    let listed = ListPage {
+        label: s.label()
+        add_url: if s.key.is_some() && may(ctx, s, "add") { ctx.reverse(ADD, [("table", s.name())])? } else { "" }
+        searchable
+        search
+        action: r.path
+        headers
+        rows
+        filters
+        kept
+        count: page_of.count
+        pages
+        has_pages: page_of.pages > 1
+        actions
+        error
+    }
+    page::<ListPage>(ctx, r, config, "admin/list.html", listed, status: if error == "" { 200 } else { 400 })
+}
+
+// One cell of the list: the formatted value and, for a reference, the title
+// of the row it points to, as a link.
+fn cell(ctx: Ctx, config: Config, r: http::Request, w: Words, c: Column, v: sql::Value, named: Map<String, String>) -> Cell {
+    if v == sql::Value::Null { return Cell { text: "", url: "" } }
+    let Some(link) = link_of(ctx, config, c) else {
+        return Cell { text: shown_value(ctx, r, w, v, c.ty), url: "" }
+    }
+    let target = key_text(v)
+    let opens = may(ctx, link.target, "view") && link.column == link.target.key_name()
+    Cell {
+        text: named.get(target).unwrap_or(target)
+        url: if opens { ctx.reverse(CHANGE, [("table", link.target.name()), ("id", target)]).unwrap_or("") } else { "" }
+    }
+}
+
+// The rows of `s` listed in the form's `ids`, if the user may `action` each
+// one.
+fn picked(ctx: Ctx, conn: &mut db::Db, s: Shown, form: Sent, action: String) -> Result<Vec<Record>, HttpError> {
+    let keys = form.all("ids").filter_map(|text| key_of(s, text))
+    if keys.is_empty() { return Ok(#[]) }
+    let rows = read(conn, query::select(s.name()).any(keys.map(|k| query::compare(s.key_name(), Op::Eq, k))))?
+    if rows.len() != keys.len() { return Err(HttpError::not_found()) }
+    if rows.any(|row| !may_row(ctx, s, action, row)) { return Err(HttpError::forbidden()) }
+    Ok(rows)
+}
+
+// Runs an action on the rows selected in the list's form.
+fn run_action(config: Config, r: http::Request, ctx: Ctx, s: Shown, w: Words, conn: &mut db::Db) -> Result<http::Response, HttpError> {
+    let form = sent(r)
+    let name = form.get("action")
+    if s.key.is_none() { return Err(HttpError::not_found()) }
+    if name == "delete" {
+        if !may(ctx, s, "delete") { return Err(HttpError::forbidden()) }
+        let rows = picked(ctx, conn, s, form, "delete")?
+        if rows.is_empty() { return listing(config, r, ctx, s, w, conn, w.nothing_selected) }
+        return deleting(config, r, ctx, s, w, conn, rows, form.get("confirm") == "yes", true)
+    }
+    let Some(a) = s.display.actions.iter().find(|a| a.name == name) else {
+        return Err(HttpError::bad_request(f"{name}: {w.correct}"))
+    }
+    if !may(ctx, s, a.permission) { return Err(HttpError::forbidden()) }
+    let rows = picked(ctx, conn, s, form, a.permission)?
+    if rows.is_empty() { return listing(config, r, ctx, s, w, conn, w.nothing_selected) }
+    let said = (a.run)(ctx, rows)?
+    for row in rows {
+        log(conn, ctx, s.name(), key_text(row.get(s.key_name()).unwrap_or(sql::Value::Null)), a.name, "")?
+    }
+    ctx.set_session(NOTICE, said)?
+    redirect(r.path)
+}
+
+// A row's errors as the form shows them: each column's, and the whole row's.
+struct Problems {
+    fields: Map<String, String> = {}
+    row: String = ""
+}
+
+struct Field {
+    name: String
+    /// "text", "textarea", "int", "float", "bool", "datetime", "uuid",
+    /// "pick", "file" or "readonly".
+    kind: String
+    value: String
+    error: String
+    checked: bool
+    required: bool
+    options: Vec<Pick>
+    /// For a file, its formatted size; for a typed-in reference, the title
+    /// of the row it points to.
+    note: String
+    /// Where to download a file.
+    url: String
+}
+
+struct Tick {
+    value: String
+    label: String
+    checked: bool
+}
+
+struct TickGroup {
+    label: String
+    ticks: Vec<Tick>
+}
+
+// What a user or group page edits besides the row: its groups, members, and
+// permissions.
+struct Extras {
+    groups: Vec<Tick> = #[]
+    members: Vec<Tick> = #[]
+    permissions: Vec<TickGroup> = #[]
+}
+
+struct RelatedLink {
+    label: String
+    count: i64
+    url: String
+}
+
+struct FormPage {
+    label: String
+    list_url: String
+    title: String
+    error: String
+    fields: Vec<Field>
+    multipart: bool
+    can_save: bool
+    /// A new user's password, required when creating an `auth_users` row.
+    asks_password: bool
+    password_error: String
+    delete_url: String
+    history_url: String
+    password_url: String
+    related: Vec<RelatedLink>
+    extras: bool
+    has_groups: bool
+    groups: Vec<Tick>
+    has_members: bool
+    members: Vec<Tick>
+    permissions: Vec<TickGroup>
+}
+
+fn field(ctx: Ctx, config: Config, conn: &mut db::Db, r: http::Request, w: Words, s: Shown, c: Column, v: sql::Value, key: String, error: String, creating: bool, owner_fixed: bool) -> Result<Field, HttpError> {
+    let editable = s.editable(c) && !(owner_fixed && c.name == s.display.owner)
+    let value = if editable { field_value(ctx, r, v, c.ty) } else { shown_value(ctx, r, w, v, c.ty) }
+    let mut f = Field {
+        name: c.name, kind: "readonly", value, error, checked: false, required: c.required
+        options: #[], note: "", url: ""
+    }
+    if c.ty == Type::Bytes {
+        f.note = if v == sql::Value::Null { w.no_file } else { w.bytes.replace("%d", f"{bytes_of(conn, v).len()}") }
+        if v != sql::Value::Null && !creating && key != "" {
+            f.url = ctx.reverse(FILE, [("table", s.name()), ("id", key), ("column", c.name)])?
+        }
+        f.kind = if editable { "file" } else { "readonly" }
+        f.value = ""
+        return Ok(f)
+    }
+    if !editable { return Ok(f) }
+    if let Some(link) = link_of(ctx, config, c) {
+        let current = key_text(v)
+        match choices(conn, link, current)? {
+            Some(options) => {
+                f.kind = "pick"
+                f.options = options
+            }
+            None => {
+                f.kind = if c.ty == Type::Int { "int" } else { "text" }
+                f.note = titles(conn, link, #[v])?.get(current).unwrap_or("")
+            }
+        }
+        return Ok(f)
+    }
+    let long = value.contains("\n") || value.len() > 80
+    f.kind = match c.ty {
+        Type::Text => if long { "textarea" } else { "text" }
+        Type::Uuid => "uuid"
+        Type::Int => "int"
+        Type::Float => "float"
+        Type::Bool => "bool"
+        Type::DateTime => "datetime"
+        Type::Id | Type::UuidId | Type::Bytes => "readonly"
+    }
+    f.checked = match v { sql::Value::Bool(b) => b, _ => false }
+    Ok(f)
+}
+
+// The form's fields for `row`, with `problems` by column. When `creating`,
+// columns the database fills in are left out.
+fn fields_of(ctx: Ctx, config: Config, conn: &mut db::Db, r: http::Request, w: Words, s: Shown, row: Record, problems: Map<String, String>, creating: bool, owner_fixed: bool) -> Result<Vec<Field>, HttpError> {
+    let key = s.key.and_then(|k| row.get(k.name)).map(key_text).unwrap_or("")
+    let mut out: Vec<Field> = #[]
+    for c in s.visible().filter(|c| !creating || s.editable(c)) {
+        out.push(field(ctx, config, conn, r, w, s, c, row.get(c.name).unwrap_or(sql::Value::Null), key, problems.get(c.name).unwrap_or(""), creating, owner_fixed)?)
+    }
+    Ok(out)
+}
+
+// What the form sent for each editable column: the values to save, the row
+// to show again, and the problems with each field. An empty file field keeps
+// the column's value, unless its clear box is ticked.
+fn submitted(ctx: Ctx, conn: &mut db::Db, r: http::Request, w: Words, s: Shown, form: Sent, creating: bool, owner_fixed: bool) -> (Record, Record, Map<String, String>) {
+    let mut values: Record = {}
+    let mut echoed: Record = {}
+    let mut problems: Map<String, String> = {}
+    for c in s.visible().filter(|c| s.editable(c) && !(owner_fixed && c.name == s.display.owner)) {
+        if c.ty == Type::Bytes {
+            if let Some(data) = form.files.get(c.name) {
+                values[c.name] = if conn.dialect().bytes_as_text { sql::Value::Text(base64::encode(data)) } else { sql::Value::Blob(data) }
+            } else if form.has(c.name + ".clear") {
+                values[c.name] = sql::Value::Null
+            }
+            if c.required && (values.get(c.name) == Some(sql::Value::Null) || (creating && values.get(c.name).is_none())) {
+                problems[c.name] = w.required
+            }
+            continue
+        }
+        let text = form.get(c.name)
+        match parsed(ctx, r, w, text, form.has(c.name), c.ty) {
+            Ok(v) => {
+                values[c.name] = v
+                echoed[c.name] = v
+                let missing = v == sql::Value::Null || (c.ty == Type::Text && text.trim() == "")
+                if c.required && missing { problems[c.name] = w.required }
+            }
+            Err(e) => {
+                problems[c.name] = e
+                echoed[c.name] = sql::Value::Text(text)
+            }
+        }
+    }
+    if owner_fixed { values[s.display.owner] = sql::Value::Int(user(ctx).id) }
+    (values, echoed, problems)
+}
+
+// Runs the app's checks on `row`, as it would be saved.
+fn checked(ctx: Ctx, s: Shown, row: Record) -> Problems {
+    let mut out = Problems {}
+    let Some(check) = s.display.check else { return out }
+    for (name, why) in check(ctx, row) {
+        if why == "" { continue }
+        if name == "" || s.column(name).is_none() {
+            out.row = if out.row == "" { why } else { out.row + " " + why }
+        } else {
+            out.fields[name] = why
+        }
+    }
+    out
+}
+
+// Why a write of `values` failed: unique column sets whose values another
+// row (other than `key`) already has, and references to rows that do not
+// exist.
+fn refused(ctx: Ctx, config: Config, conn: &mut db::Db, w: Words, s: Shown, values: Record, key: Option<sql::Value>) -> Result<Map<String, String>, errors::Error> {
+    let mut problems: Map<String, String> = {}
+    for set in s.table.uniques {
+        let mut q = query::count(s.name())
+        for c in set { q = q.where_eq(c, values.get(c).unwrap_or(sql::Value::Null)) }
+        if let Some(k) = key { q = q.filter(s.key_name(), Op::Ne, k) }
+        if sqlx::count(conn, q)? > 0 {
+            for c in set { problems[c] = if set.len() == 1 { w.taken } else { w.taken_set.replace("%s", set.join(", ")) } }
+        }
+    }
+    for c in s.visible() {
+        let Some(link) = link_of(ctx, config, c) else { continue }
+        let Some(v) = values.get(c.name) else { continue }
+        if v == sql::Value::Null { continue }
+        if sqlx::count(conn, query::count(link.target.name()).where_eq(link.column, v))? == 0 {
+            problems[c.name] = w.no_such_row.replace("%s", link.target.label())
+        }
+    }
+    Ok(problems)
+}
+
+fn log(conn: &mut db::Db, ctx: Ctx, table: String, row: String, action: String, change: String) -> Result<(), errors::Error> {
+    let u = user(ctx)
+    let mut q = query::insert(LOG).set("at", time::now_ms()).set("username", u.username).set("table_name", table).set("row_id", row).set("action", action).set("change", change)
+    if u.id > 0 { q = q.set("user_id", u.id) }
+    let _ = sqlx::insert(conn, q)?
+    Ok(())
+}
+
+// A form page for `s`.
+struct FormParts {
+    title: String
+    row: Record
+    problems: Problems = Problems {}
+    creating: bool
+    key: String
+    can_save: bool
+    owner_fixed: bool
+    password_error: String = ""
+    extras: Extras = Extras {}
+}
+
+fn form_page(config: Config, r: http::Request, ctx: Ctx, conn: &mut db::Db, w: Words, s: Shown, parts: FormParts, status: i64) -> Result<http::Response, HttpError> {
+    let id = parts.key
+    let creating = parts.creating
+    let error = if parts.problems.row != "" { parts.problems.row } else if !parts.problems.fields.is_empty() || parts.password_error != "" { w.correct } else { "" }
+    let editing_auth = !creating && (s.name() == "auth_users" || s.name() == "auth_groups")
+    let data = FormPage {
+        label: s.label()
+        list_url: ctx.reverse(LIST, [("table", s.name())])?
+        title: parts.title
+        error
+        fields: fields_of(ctx, config, conn, r, w, s, parts.row, parts.problems.fields, creating, parts.owner_fixed)?
+        multipart: s.sends_files()
+        can_save: parts.can_save
+        asks_password: creating && s.name() == "auth_users"
+        password_error: parts.password_error
+        delete_url: if !creating && may_row(ctx, s, "delete", parts.row) { ctx.reverse(DELETE, [("table", s.name()), ("id", id)])? } else { "" }
+        history_url: if creating { "" } else { ctx.reverse(HISTORY, [("table", s.name()), ("id", id)])? }
+        password_url: if !creating && s.name() == "auth_users" && parts.can_save { ctx.reverse(PASSWORD, [("table", s.name()), ("id", id)])? } else { "" }
+        related: if creating { #[] } else { related(ctx, config, conn, s, parts.row)? }
+        extras: editing_auth
+        has_groups: editing_auth && s.name() == "auth_users"
+        groups: parts.extras.groups
+        has_members: editing_auth && s.name() == "auth_groups"
+        members: parts.extras.members
+        permissions: parts.extras.permissions
+    }
+    page::<FormPage>(ctx, r, config, "admin/form.html", data, status: status)
+}
+
+// The tables with rows that reference `row` of `s`: how many in each, linked
+// to each table's list filtered to those rows.
+fn related(ctx: Ctx, config: Config, conn: &mut db::Db, s: Shown, row: Record) -> Result<Vec<RelatedLink>, errors::Error> {
+    let mut out: Vec<RelatedLink> = #[]
+    for t in shown_tables(ctx, config) {
+        if !may(ctx, t, "view") { continue }
+        for c in t.visible() {
+            let Some(r) = c.references else { continue }
+            if r.table != s.name() { continue }
+            let target = if r.column != "" { r.column } else { s.key_name() }
+            let Some(v) = row.get(target) else { continue }
+            if v == sql::Value::Null { continue }
+            let mut q = query::count(t.name()).where_eq(c.name, v)
+            if !may_all(ctx, t, "view") { q = q.where_eq(t.display.owner, user(ctx).id) }
+            let n = sqlx::count(conn, q)?
+            if n == 0 { continue }
+            let list = ctx.reverse(LIST, [("table", t.name())])?
+            out.push(RelatedLink { label: f"{t.label()} ({c.name})", count: n, url: f"{list}?{url::query_escape(FILTER_PREFIX + c.name)}={url::query_escape(key_text(v))}" })
+        }
+    }
+    Ok(out)
+}
+
+fn add_view(config: Config, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let s = shown_table(ctx, config, "add")?
+    if s.key.is_none() {
+        return Err(HttpError::not_found())
+    }
+    let w = words_for(ctx, r, config)
+    let mut conn = ctx.db()?
+    let user_table = s.name() == "auth_users"
+    // Staff who can only change their own rows create rows owned by them.
+    let owner_fixed = s.display.owner != "" && !may_all(ctx, s, "change")
+    let blank = FormParts { title: w.add_to.replace("%s", s.label()), row: {}, creating: true, key: "", can_save: true, owner_fixed }
+    if r.method != "POST" {
+        return form_page(config, r, ctx, &mut conn, w, s, blank, 200)
+    }
+    let form = sent(r)
+    let values, echoed, problems = submitted(ctx, &mut conn, r, w, s, form, true, owner_fixed)
+    let plain = form.get("password")
+    let password_error = if user_table {
+        validate::password("password", plain, validate::PasswordRules { min_len: ctx.site.settings.auth.password_min_len }).get("password")
+    } else {
+        ""
+    }
+    let found = if problems.is_empty() { checked(ctx, s, values) } else { Problems { fields: problems } }
+    let mut again = blank
+    again.row = echoed
+    again.password_error = password_error
+    if !found.fields.is_empty() || found.row != "" || password_error != "" {
+        again.problems = found
+        return form_page(config, r, ctx, &mut conn, w, s, again, 400)
+    }
+    let created = if user_table { insert_user(&mut conn, values, plain) } else { insert_row(&mut conn, s, values) }
+    let key = match created {
+        Ok(k) => k
+        Err(e) if conn.is_unique_violation(e) || conn.is_foreign_key_violation(e) || conn.is_not_null_violation(e) => {
+            again.problems = Problems { fields: refused(ctx, config, &mut conn, w, s, values, None)?, row: if conn.is_not_null_violation(e) { w.required } else { "" } }
+            return form_page(config, r, ctx, &mut conn, w, s, again, 400)
+        }
+        Err(e) => return Err(HttpError::from(e))
+    }
+    log(&mut conn, ctx, s.name(), key, "add", "")?
+    redirect(ctx.reverse(CHANGE, [("table", s.name()), ("id", key)])?)
+}
+
+fn insert_row(conn: &mut db::Db, s: Shown, values: Record) -> Result<String, errors::Error> {
+    let mut q = query::insert(s.name()).id_column(s.key_name())
+    for (name, v) in values { q = q.set(name, v) }
+    match s.key {
+        Some(k) if k.ty == Type::UuidId => sqlx::insert_uuid(conn, q)
+        _ => sqlx::insert(conn, q).map(|id| f"{id}")
+    }
+}
+
+// A user is created through `wings::auth`, which hashes the password; the
+// form's other columns are written afterwards, in the same transaction.
+fn insert_user(conn: &mut db::Db, values: Record, plain: String) -> Result<String, errors::Error> {
+    let text = |name: String| match values.get(name) { Some(sql::Value::Text(t)) => t, _ => "" }
+    let flag = |name: String| match values.get(name) { Some(sql::Value::Bool(b)) => b, _ => false }
+    sqlx::atomic(conn, |tx| {
+        let id = auth::create_user(tx, text("username"), text("email"), plain, is_staff: flag("is_staff"), is_superuser: flag("is_superuser"))?
+        let mut q = query::update("auth_users").where_eq("id", id)
+        let mut rest = false
+        for (name, v) in values {
+            if !#["username", "email", "is_staff", "is_superuser"].contains(name) {
+                q = q.set(name, v)
+                rest = true
+            }
+        }
+        if rest {
+            let _ = sqlx::exec(tx, q)?
+        }
+        Ok(f"{id}")
+    })
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct GrantRow {
+    permission: String
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct GroupRow {
+    id: i64
+    name: String
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct MemberRow {
+    user_id: i64
+    group_id: i64
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct UserRow {
+    id: i64
+    username: String
+}
+
+// Every permission the admin offers: each table's, grouped by table, plus
+// those used by the site's routes and existing grants.
+fn known_permissions(ctx: Ctx, config: Config, conn: &mut db::Db) -> Result<Vec<TickGroup>, errors::Error> {
+    let mut out: Vec<TickGroup> = #[]
+    let mut listed: Vec<String> = #[]
+    for s in shown_tables(ctx, config) {
+        let mut actions = #["view", "add", "change", "delete"]
+        if s.display.owner != "" { actions.extend(#["view_own", "change_own", "delete_own"]) }
+        for a in s.display.actions {
+            if !actions.contains(a.permission) { actions.push(a.permission) }
+        }
+        let names = actions.map(|a| f"admin.{s.name()}.{a}")
+        listed.extend(names)
+        out.push(TickGroup { label: s.label(), ticks: names.map(|n| Tick { value: n, label: n, checked: false }) })
+    }
+    let mut others: Vec<String> = #[]
+    for d in ctx.site.urls.documented() {
+        if let Some(l) = d.policy.login && l.permission != "" && !listed.contains(l.permission) && !others.contains(l.permission) { others.push(l.permission) }
+    }
+    for g in sqlx::all::<GrantRow>(conn, query::select("auth_grants").columns(#["permission"]))? {
+        if !listed.contains(g.permission) && !others.contains(g.permission) { others.push(g.permission) }
+    }
+    others.sort()
+    if !others.is_empty() {
+        out.push(TickGroup { label: "", ticks: others.map(|n| Tick { value: n, label: n, checked: false }) })
+    }
+    Ok(out)
+}
+
+// The permissions granted to the user or group whose id `column` holds.
+fn grants_of(conn: &mut db::Db, column: String, id: i64) -> Result<Vec<String>, errors::Error> {
+    Ok(sqlx::all::<GrantRow>(conn, query::select("auth_grants").columns(#["permission"]).where_eq(column, id))?.map(|g| g.permission))
+}
+
+fn with_checked(groups: Vec<TickGroup>, held: Vec<String>) -> Vec<TickGroup> {
+    groups.map(|g| TickGroup { label: g.label, ticks: g.ticks.map(|t| Tick { value: t.value, label: t.label, checked: held.contains(t.value) }) })
+}
+
+// What the user and group pages show besides the row.
+fn extras(ctx: Ctx, config: Config, conn: &mut db::Db, s: Shown, id: i64) -> Result<Extras, errors::Error> {
+    let mut out = Extras {}
+    if s.name() == "auth_users" {
+        let mine = sqlx::all::<MemberRow>(conn, query::select("auth_memberships").columns(#["user_id", "group_id"]).where_eq("user_id", id))?.map(|m| m.group_id)
+        out.groups = sqlx::all::<GroupRow>(conn, query::select("auth_groups").columns(#["id", "name"]).order_by("name"))?
+            .map(|g| Tick { value: f"{g.id}", label: g.name, checked: mine.contains(g.id) })
+        out.permissions = with_checked(known_permissions(ctx, config, conn)?, grants_of(conn, "user_id", id)?)
+    } else if s.name() == "auth_groups" {
+        let members = sqlx::all::<MemberRow>(conn, query::select("auth_memberships").columns(#["user_id", "group_id"]).where_eq("group_id", id))?.map(|m| m.user_id)
+        if !members.is_empty() {
+            out.members = sqlx::all::<UserRow>(conn, query::select("auth_users").columns(#["id", "username"]).any(members.map(|m| query::compare("id", Op::Eq, m))).order_by("username"))?
+                .map(|u| Tick { value: f"{u.id}", label: u.username, checked: true })
+        }
+        out.permissions = with_checked(known_permissions(ctx, config, conn)?, grants_of(conn, "group_id", id)?)
+    }
+    Ok(out)
+}
+
+// What saving the extras changed, for the log, or the member name in the
+// form that matches no user.
+enum Saved {
+    Changed(Vec<String>)
+    NoUser(String)
+}
+
+// Saves what the user or group page sent besides the row: its memberships and
+// grants, updated to match the ticked boxes.
+fn save_extras(conn: &mut db::Db, s: Shown, id: i64, form: Sent) -> Result<Saved, errors::Error> {
+    let mut changed: Vec<String> = #[]
+    let owner = if s.name() == "auth_users" { "user_id" } else { "group_id" }
+    if !form.has("extras") || (s.name() != "auth_users" && s.name() != "auth_groups") {
+        return Ok(Saved::Changed(changed))
+    }
+    let mut want = form.all("permission").map(|p| p.trim()).filter(|p| p != "")
+    let other = form.get("other_permission").trim()
+    if other != "" && !want.contains(other) { want.push(other) }
+    want.sort()
+    let mut held = grants_of(conn, owner, id)?
+    held.sort()
+    if held != want {
+        let _ = sqlx::exec(conn, query::delete("auth_grants").where_eq(owner, id))?
+        for p in want { let _ = sqlx::insert(conn, query::insert("auth_grants").set(owner, id).set("permission", p))? }
+        changed.push("permissions")
+    }
+    if s.name() == "auth_users" {
+        let mut groups = form.all("group").filter_map(|g| g.to_i64())
+        groups.sort()
+        let mut mine = sqlx::all::<MemberRow>(conn, query::select("auth_memberships").columns(#["user_id", "group_id"]).where_eq("user_id", id))?.map(|m| m.group_id)
+        mine.sort()
+        if mine != groups {
+            let _ = sqlx::exec(conn, query::delete("auth_memberships").where_eq("user_id", id))?
+            for g in groups { let _ = sqlx::insert(conn, query::insert("auth_memberships").set("user_id", id).set("group_id", g))? }
+            changed.push("groups")
+        }
+        return Ok(Saved::Changed(changed))
+    }
+    let kept = form.all("member").filter_map(|m| m.to_i64())
+    let members = sqlx::all::<MemberRow>(conn, query::select("auth_memberships").columns(#["user_id", "group_id"]).where_eq("group_id", id))?.map(|m| m.user_id)
+    let gone = members.filter(|m| !kept.contains(m))
+    for m in gone { let _ = sqlx::exec(conn, query::delete("auth_memberships").where_eq("group_id", id).where_eq("user_id", m))? }
+    let name = form.get("add_member").trim()
+    let mut added = false
+    if name != "" {
+        let Some(u) = sqlx::optional::<UserRow>(conn, query::select("auth_users").columns(#["id", "username"]).where_eq("username", name))? else {
+            return Ok(Saved::NoUser(name))
+        }
+        if !members.contains(u.id) || gone.contains(u.id) {
+            let _ = sqlx::insert(conn, query::insert("auth_memberships").set("user_id", u.id).set("group_id", id))?
+            added = true
+        }
+    }
+    if !gone.is_empty() || added { changed.push("members") }
+    Ok(Saved::Changed(changed))
+}
+
+// The error text when a group page names a member that is not a user; the
+// transaction's error carries it out.
+const NO_USER: String = "admin: no user is named "
+
+fn change_view(config: Config, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let s = shown_table(ctx, config, "view")?
+    let w = words_for(ctx, r, config)
+    let key = key_value(s, ctx)?
+    let id = key_text(key)
+    let mut conn = ctx.db()?
+    let row = find_row(ctx, &mut conn, s, key, "view")?
+    let can_change = may_row(ctx, s, "change", row)
+    let owner_fixed = s.display.owner != "" && !may_all(ctx, s, "change")
+    let numeric = id.to_i64().unwrap_or(0)
+    let shown = FormParts {
+        title: f"{s.label()} {id}", row, creating: false, key: id, can_save: can_change, owner_fixed
+        extras: extras(ctx, config, &mut conn, s, numeric)?
+    }
+    if r.method != "POST" {
+        return form_page(config, r, ctx, &mut conn, w, s, shown, 200)
+    }
+    if !can_change {
+        return Err(HttpError::forbidden())
+    }
+    let form = sent(r)
+    let values, echoed, problems = submitted(ctx, &mut conn, r, w, s, form, false, owner_fixed)
+    let mut after = row
+    for (name, v) in values { after[name] = v }
+    let mut again = shown
+    for (name, v) in echoed { again.row[name] = v }
+    let found = if problems.is_empty() { checked(ctx, s, after) } else { Problems { fields: problems } }
+    if !found.fields.is_empty() || found.row != "" {
+        again.problems = found
+        return form_page(config, r, ctx, &mut conn, w, s, again, 400)
+    }
+    let changed = values.keys().filter(|name| !same(row.get(name), values.get(name), s.column(name).map(|c| c.ty).unwrap_or(Type::Text)))
+    let saved = sqlx::atomic(&mut conn, |tx| {
+        if !changed.is_empty() {
+            let mut q = query::update(s.name()).where_eq(s.key_name(), key)
+            for name in changed { q = q.set(name, values.get(name).unwrap_or(sql::Value::Null)) }
+            let _ = sqlx::exec(tx, q)?
+        }
+        match save_extras(tx, s, numeric, form)? {
+            Saved::Changed(more) => Ok(more)
+            // Memberships already changed are rolled back with the rest.
+            Saved::NoUser(name) => Err(errors::new(NO_USER + name))
+        }
+    })
+    let more = match saved {
+        Ok(more) => more
+        Err(e) if conn.is_unique_violation(e) || conn.is_foreign_key_violation(e) || conn.is_not_null_violation(e) => {
+            again.problems = Problems { fields: refused(ctx, config, &mut conn, w, s, after, Some(key))?, row: if conn.is_not_null_violation(e) { w.required } else { "" } }
+            return form_page(config, r, ctx, &mut conn, w, s, again, 400)
+        }
+        Err(e) if e.message().starts_with(NO_USER) => {
+            again.problems = Problems { row: w.no_user.replace("%s", e.message().strip_prefix(NO_USER).unwrap_or("")) }
+            return form_page(config, r, ctx, &mut conn, w, s, again, 400)
+        }
+        Err(e) => return Err(HttpError::from(e))
+    }
+    let mut names = changed
+    names.extend(more)
+    names.sort()
+    if !names.is_empty() {
+        log(&mut conn, ctx, s.name(), id, "change", names.join(", "))?
+    }
+    redirect(ctx.reverse(LIST, [("table", s.name())])?)
+}
+
+// What deleting rows would do, following the references to them: the rows it
+// would also delete and the references it would clear, by table, and the rows
+// that prevent it.
+struct Fallout {
+    takes: Vec<RelatedLink> = #[]
+    clears: Vec<RelatedLink> = #[]
+    blocked: Vec<RelatedLink> = #[]
+}
+
+fn tally(into: &mut Vec<RelatedLink>, label: String) {
+    match into.iter().position(|l| l.label == label) {
+        Some(i) => into[i].count += 1
+        None => into.push(RelatedLink { label, count: 1, url: "" })
+    }
+}
+
+// An identifier for `row` of `t` among the rows a delete affects.
+fn ident(t: Table, row: Record) -> String {
+    match t.key() {
+        Some(k) => t.name + "/" + key_text(row.get(k.name).unwrap_or(sql::Value::Null))
+        None => t.name + "/" + f"{row}"
+    }
+}
+
+fn fallout(ctx: Ctx, config: Config, conn: &mut db::Db, s: Shown, rows: Vec<Record>) -> Result<Fallout, errors::Error> {
+    let tables = schema(ctx.site.migrations)
+    let mut out = Fallout {}
+    let mut gone: Set<String> = #{}
+    let mut queue: Vec<(Table, Record)> = #[]
+    for row in rows {
+        gone.insert(ident(s.table, row))
+        queue.push((s.table, row))
+    }
+    // A row kept by a SET NULL or RESTRICT column may still be deleted by a
+    // CASCADE through another path, so these are decided after every path is
+    // followed.
+    let mut cleared: Vec<(Table, String)> = #[]
+    let mut kept: Vec<(Table, String)> = #[]
+    let mut at = 0
+    while at < queue.len() {
+        let parent, prow = queue[at]
+        at += 1
+        for child in tables {
+            for c in child.columns {
+                let Some(r) = c.references else { continue }
+                if r.table != parent.name { continue }
+                let target = if r.column != "" { r.column } else { parent.key().map(|k| k.name).unwrap_or("") }
+                let Some(v) = prow.get(target) else { continue }
+                if v == sql::Value::Null { continue }
+                for crow in read(conn, query::select(child.name).where_eq(c.name, v))? {
+                    let id = ident(child, crow)
+                    if gone.contains(id) { continue }
+                    match c.on_delete() {
+                        OnDelete::Cascade => {
+                            gone.insert(id)
+                            queue.push((child, crow))
+                        }
+                        OnDelete::SetNull => cleared.push((child, id))
+                        OnDelete::Restrict | OnDelete::Default => kept.push((child, id))
+                    }
+                }
+            }
+        }
+    }
+    for i in rows.len()..queue.len() { tally(&mut out.takes, shown_as(config, queue[i].0).label()) }
+    for (t, id) in cleared {
+        if !gone.contains(id) { tally(&mut out.clears, shown_as(config, t).label()) }
+    }
+    for (t, id) in kept {
+        if !gone.contains(id) { tally(&mut out.blocked, shown_as(config, t).label()) }
+    }
+    Ok(out)
+}
+
+struct DeletePage {
+    label: String
+    list_url: String
+    back_url: String
+    title: String
+    values: Vec<Tick>
+    ids: Vec<String>
+    bulk: bool
+    takes: Vec<RelatedLink>
+    clears: Vec<RelatedLink>
+    blocked: Vec<RelatedLink>
+    error: String
+}
+
+fn delete_view(config: Config, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let s = shown_table(ctx, config, "delete")?
+    let w = words_for(ctx, r, config)
+    let key = key_value(s, ctx)?
+    let mut conn = ctx.db()?
+    let row = find_row(ctx, &mut conn, s, key, "delete")?
+    deleting(config, r, ctx, s, w, &mut conn, #[row], r.method == "POST", false)
+}
+
+// The page asking to confirm deleting `rows`, or, when `confirmed`, the
+// delete itself. `bulk` means the rows were selected in the list.
+fn deleting(config: Config, r: http::Request, ctx: Ctx, s: Shown, w: Words, conn: &mut db::Db, rows: Vec<Record>, confirmed: bool, bulk: bool) -> Result<http::Response, HttpError> {
+    let keys = rows.map(|row| key_text(row.get(s.key_name()).unwrap_or(sql::Value::Null)))
+    let fo = fallout(ctx, config, conn, s, rows)?
+    let list_url = ctx.reverse(LIST, [("table", s.name())])?
+    let title_column = s.title_column()
+    let mut data = DeletePage {
+        label: s.label()
+        list_url
+        back_url: if bulk { list_url } else { ctx.reverse(CHANGE, [("table", s.name()), ("id", keys[0])])? }
+        title: if bulk { w.delete_rows_title.replace("%d", f"{rows.len()}") } else { w.delete_title.replace("%s", f"{s.label()} {keys[0]}") }
+        values: if bulk {
+            rows.map(|row| Tick { value: key_text(row.get(s.key_name()).unwrap_or(sql::Value::Null)), label: key_text(row.get(title_column).unwrap_or(sql::Value::Null)), checked: false })
+        } else {
+            s.listed().map(|c| Tick { value: c.name, label: shown_value(ctx, r, w, rows[0].get(c.name).unwrap_or(sql::Value::Null), c.ty), checked: false })
+        }
+        ids: keys
+        bulk
+        takes: fo.takes
+        clears: fo.clears
+        blocked: fo.blocked
+        error: ""
+    }
+    if !confirmed || !data.blocked.is_empty() {
+        return page::<DeletePage>(ctx, r, config, "admin/delete.html", data, status: if confirmed { 409 } else { 200 })
+    }
+    let done = sqlx::atomic(conn, |tx| {
+        for k in keys {
+            let _ = sqlx::exec(tx, query::delete(s.name()).where_eq(s.key_name(), key_of(s, k).unwrap_or(sql::Value::Null)))?
+            log(tx, ctx, s.name(), k, "delete", "")?
+        }
+        Ok(())
+    })
+    match done {
+        Ok(()) => ()
+        Err(e) if conn.is_foreign_key_violation(e) => {
+            data.error = w.still_refers
+            return page::<DeletePage>(ctx, r, config, "admin/delete.html", data, status: 409)
+        }
+        Err(e) => return Err(HttpError::from(e))
+    }
+    if bulk { ctx.set_session(NOTICE, w.deleted_n.replace("%d", f"{keys.len()}"))? }
+    redirect(list_url)
+}
+
+struct HistoryPage {
+    label: String
+    list_url: String
+    back_url: String
+    title: String
+    lines: Vec<LogLine>
+}
+
+fn history_view(config: Config, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let s = shown_table(ctx, config, "view")?
+    let w = words_for(ctx, r, config)
+    let key = key_value(s, ctx)?
+    let id = key_text(key)
+    let mut conn = ctx.db()?
+    let _ = find_row(ctx, &mut conn, s, key, "view")?
+    let entries = sqlx::all::<Entry>(&mut conn, query::select(LOG).where_eq("table_name", s.name()).where_eq("row_id", id).order_by_desc("id"))?
+    page::<HistoryPage>(ctx, r, config, "admin/history.html", HistoryPage {
+        label: s.label()
+        list_url: ctx.reverse(LIST, [("table", s.name())])?
+        back_url: ctx.reverse(CHANGE, [("table", s.name()), ("id", id)])?
+        title: w.history_of.replace("%s", f"{s.label()} {id}")
+        lines: log_lines(ctx, r, w, entries, #[])
+    })
+}
+
+// A file stored in a binary column, as a download.
+fn file_view(config: Config, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let s = shown_table(ctx, config, "view")?
+    let name = ctx.param("column").unwrap_or("")
+    let Some(c) = s.column(name).filter(|c| c.ty == Type::Bytes) else {
+        return Err(HttpError::not_found())
+    }
+    let key = key_value(s, ctx)?
+    let mut conn = ctx.db()?
+    let row = find_row(ctx, &mut conn, s, key, "view")?
+    let v = row.get(c.name).unwrap_or(sql::Value::Null)
+    if v == sql::Value::Null { return Err(HttpError::not_found()) }
+    let data = bytes_of(&mut conn, v)
+    let content_type = media::sniff(data).unwrap_or("application/octet-stream")
+    let filename = f"{s.name()}-{key_text(key)}-{c.name}"
+    Ok(http::Response { status: 200, body: data }
+        .with_header("Content-Type", content_type)
+        .with_header("Content-Disposition", f"attachment; filename=\"{filename}\"")
+        .with_header("X-Content-Type-Options", "nosniff"))
+}
+
+struct PasswordPage {
+    back_url: String
+    username: String
+    error: String
+}
+
+fn password_view(config: Config, r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let s = shown_table(ctx, config, "change")?
+    if s.name() != "auth_users" {
+        return Err(HttpError::not_found())
+    }
+    let key = key_value(s, ctx)?
+    let id = key_text(key)
+    let mut conn = ctx.db()?
+    let row = find_row(ctx, &mut conn, s, key, "change")?
+    let username = key_text(row.get("username").unwrap_or(sql::Value::Null))
+    let back_url = ctx.reverse(CHANGE, [("table", s.name()), ("id", id)])?
+    if r.method != "POST" {
+        return page::<PasswordPage>(ctx, r, config, "admin/password.html", PasswordPage { back_url, username, error: "" })
+    }
+    let plain = sent(r).get("password")
+    let problems = validate::password("password", plain, validate::PasswordRules { min_len: ctx.site.settings.auth.password_min_len })
+    if !problems.is_empty() {
+        return page::<PasswordPage>(ctx, r, config, "admin/password.html", PasswordPage { back_url, username, error: problems.get("password") }, status: 400)
+    }
+    let Some(n) = id.to_i64() else {
+        return Err(HttpError::not_found())
+    }
+    auth::set_password(&mut conn, n, plain)?
+    log(&mut conn, ctx, s.name(), id, "password", "")?
+    redirect(back_url)
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::errors
+        super::{Words, words}
+    }
+
+    #[test]
+    fn every_language_has_every_word() -> Result<(), errors::Error> {
+        let catalogs = words()?
+        assert_eq(catalogs.locales(), #["en", "de", "fr", "es"])
+        for locale in catalogs.locales() {
+            let w = catalogs.get(locale)
+            assert(w != Words::default(), locale)
+            assert(w.rows.contains("%d") && w.add_to.contains("%s") && w.delete_title.contains("%s"), locale)
+        }
+        Ok(())
+    }
+}

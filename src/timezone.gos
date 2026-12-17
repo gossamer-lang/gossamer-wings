@@ -1,0 +1,130 @@
+// Times shown in the reader's time zone. A site stores absolute moments (as
+// a `DateTime` column does), displays them in `[time] zone` or the visitor's
+// chosen zone, and parses times from forms in that same zone:
+//
+//     let shown = timezone::show(ctx, r, post.published, "%d %B %Y, %H:%M")?
+//     let due = timezone::parse(ctx, r, "%Y-%m-%dT%H:%M", form.due)?
+//
+// `timezone::app()` adds `POST timezone/`, which stores a visitor's choice
+// from a form's `zone` field. Zone names are looked up in the host's zone
+// database at run time; a container without one needs `tzdata = "all"` under
+// `[project]`.
+use {
+    std::{errors, http, time}
+    std::http::cookie
+    std::time::Location
+    crate::{App, sessions, state, urls}
+    crate::views::{Ctx, HttpError, is_local_path, redirect}
+}
+
+/// The route that stores a visitor's choice of time zone.
+pub const CHOOSE: String = "timezone-choose"
+
+/// The site's time zone, `[time] zone`.
+pub fn site_zone(ctx: Ctx) -> Location {
+    ctx.site.time_zone
+}
+
+/// The time zone for `r`'s visitor: the one they chose, if the host knows it,
+/// or else the site's.
+pub fn zone(ctx: Ctx, r: http::Request) -> Location {
+    let chosen = state::cookie_value(r, ctx.site.settings.time.cookie)
+    if chosen != "" && let Ok(z) = Location::lookup(chosen) {
+        return z
+    }
+    ctx.site.time_zone
+}
+
+/// `t` in the time zone of `r`'s visitor.
+pub fn local(ctx: Ctx, r: http::Request, t: time::Time) -> time::Time {
+    t.in_location(zone(ctx, r))
+}
+
+/// `t` formatted with the strftime `layout`, in `r`'s visitor's time zone.
+pub fn show(ctx: Ctx, r: http::Request, t: time::Time, layout: String = "%Y-%m-%d %H:%M") -> Result<String, errors::Error> {
+    local(ctx, r, t).format(layout)
+}
+
+/// The moment `text` describes, parsed with the strftime `layout` as a local
+/// time for `r`'s visitor. A time their clock skips or repeats (at a
+/// daylight-saving change) is an error, as is text that does not match
+/// `layout`.
+pub fn parse(ctx: Ctx, r: http::Request, layout: String, text: String) -> Result<time::Time, errors::Error> {
+    time::parse(layout, text, location: Some(zone(ctx, r)))
+}
+
+struct Choice {
+    zone: String
+    next: String = "/"
+}
+
+/// An app with one route, `POST {prefix}`, which stores the time zone in a
+/// form's `zone` field (an IANA name such as `America/Chicago`) and redirects
+/// to the page in its `next` field. An empty `zone` restores the site's
+/// zone.
+pub fn app(prefix: String = "timezone/") -> App {
+    App { name: "timezone", urls: #[urls::post_with::<Choice>(prefix, choose, name: CHOOSE)] }
+}
+
+fn choose(_r: http::Request, choice: Choice, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let settings = ctx.site.settings
+    let secure = if sessions::cookie_secure(settings) { "; Secure" } else { "" }
+    let kept = if choice.zone == "" {
+        cookie::serialize(settings.time.cookie, "") + f"; Path=/; Max-Age=0; SameSite=Lax{secure}"
+    } else {
+        if Location::lookup(choice.zone).is_err() {
+            return Err(HttpError::bad_request(f"zone: no time zone is named {choice.zone}"))
+        }
+        cookie::serialize(settings.time.cookie, choice.zone) + f"; Path=/; Max-Age=31536000; SameSite=Lax{secure}"
+    }
+    Ok(redirect(if is_local_path(choice.next) { choice.next } else { "/" })?.with_header("Set-Cookie", kept))
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, http, time}
+        crate::{App, test, timezone, urls}
+        crate::views::{Ctx, HttpError}
+    }
+
+    // 2026-07-01 12:00 UTC.
+    const NOON: i64 = 1782907200000
+
+    fn show(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+        let at = timezone::show(ctx, r, time::Time::from_unix_ms(NOON), "%H:%M %Z")?
+        Ok(http::Response::text(200, at))
+    }
+
+    fn read(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+        let t = timezone::parse(ctx, r, "%Y-%m-%d %H:%M", "2026-07-01 09:00")?
+        Ok(http::Response::text(200, t.utc().format_rfc3339()?))
+    }
+
+    fn client() -> Result<test::Client, errors::Error> {
+        let pages = App { name: "pages", urls: #[urls::get("now", show), urls::get("read", read)] }
+        test::client(#[pages, timezone::app()], "[time]\nzone = \"Europe/Paris\"\n")
+    }
+
+    #[test]
+    fn a_time_shows_in_the_site_zone_then_in_the_one_a_visitor_chose() -> Result<(), errors::Error> {
+        let mut c = client()?
+        assert_eq(c.get("/now").body, "14:00 CEST")
+        assert_eq(c.get("/read").body, "2026-07-01T07:00:00Z")
+        let chosen = c.post("/timezone/", #[("zone", "America/Chicago"), ("next", "/now")])
+        assert_eq((chosen.status, test::location(chosen)), (303, "/now"))
+        assert_eq(c.get("/now").body, "07:00 CDT")
+        assert_eq(c.get("/read").body, "2026-07-01T14:00:00Z")
+        let _ = c.post("/timezone/", #[("zone", "")])
+        assert_eq(c.get("/now").body, "14:00 CEST")
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_zone_is_refused_in_a_form_and_in_the_settings() -> Result<(), errors::Error> {
+        let mut c = client()?
+        assert_eq(c.post("/timezone/", #[("zone", "Mars/Olympus")]).status, 400)
+        assert(crate::settings::parse("[time]\nzone = \"Mars/Olympus\"\n", {}).is_err())
+        Ok(())
+    }
+}

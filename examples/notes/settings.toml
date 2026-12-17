@@ -1,0 +1,21 @@
+[server]
+addr = "127.0.0.1:8000"
+debug = true
+
+# Signs sessions, CSRF tokens, and mailed links. In production, set
+# GOSWINGS_SECRET_KEY instead.
+[secret]
+key = "only-for-development-only-for-development"
+
+[database]
+driver = "terndb"
+url = "data"
+
+# The same site on PostgreSQL:
+# [database]
+# driver = "postgres"
+# url = "host=/var/run/postgresql dbname=notes"
+
+[i18n]
+default = "en"
+locales = ["en", "de"]

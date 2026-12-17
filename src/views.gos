@@ -1,0 +1,380 @@
+use {
+    std::{encoding::{hex, json}, errors, http, time}
+    std::crypto::rand
+    std::sync::MutexCell
+    sqlx
+    web::proxy
+    crate::{agents, cache, debug, events, mail, settings::Settings, templates::Templates, urls::Urls}
+}
+
+/// An HTTP error status a view returns instead of a response; the site turns
+/// it into an error page.
+#[derive(Debug, PartialEq)]
+pub struct HttpError {
+    pub status: i64
+    /// What went wrong, shown on the error page only in debug mode.
+    pub message: String
+    /// The call stack where the error was raised, shown on the debug page;
+    /// empty unless the site runs in debug mode.
+    pub trace: String = ""
+}
+
+impl HttpError {
+    /// A 400 saying what was wrong with the request.
+    pub fn bad_request(message: String) -> HttpError {
+        HttpError { status: 400, message }
+    }
+
+    /// A 403.
+    pub fn forbidden() -> HttpError {
+        HttpError { status: 403, message: "forbidden" }
+    }
+
+    /// A 404.
+    pub fn not_found() -> HttpError {
+        HttpError { status: 404, message: "not found" }
+    }
+}
+
+/// An error a view returns with `?` becomes a 500 with the error's text.
+impl From<errors::Error> for HttpError {
+    fn from(e: errors::Error) -> HttpError {
+        HttpError { status: 500, message: f"{e}", trace: debug::trace() }
+    }
+}
+
+/// What every request shares: the settings, the routes, the templates, the
+/// database pool, and the URL prefix for static files.
+pub struct Site {
+    pub settings: Settings
+    pub urls: Urls
+    pub templates: Templates
+    pub pool: Option<crate::db::Pool>
+    /// `[static] url` with the build's content hash: `/static/3fa94c0d1e2b/`.
+    pub static_prefix: String
+    /// The apps' tools for agents.
+    pub tools: Vec<agents::Tool> = #[]
+    /// The functions notified of each request's events; none by default, in
+    /// which case requests do no event work.
+    pub observers: Vec<events::Observer> = #[]
+    /// The keys derived from `[secret] key`, one per use.
+    pub keys: Keys = Keys {}
+    /// Where the site's mail goes (`[mail]`).
+    pub mailer: mail::Mailer = mail::Mailer::Console
+    /// The time zone from `[time] zone`.
+    pub time_zone: time::Location = time::Location::utc()
+    /// The cache, if `[cache] enabled` is set.
+    pub cache: Option<cache::Store> = None
+    /// Every app's migrations, in app order, from which the admin reads the
+    /// schema.
+    pub migrations: Vec<sqlx::migrate::Migration> = #[]
+}
+
+/// One key per use, each derived from `[secret] key`, so if one leaks the
+/// others stay safe.
+#[derive(Debug, PartialEq)]
+pub struct Keys {
+    pub session: Vec<u8> = #[]
+    pub csrf: Vec<u8> = #[]
+    pub tokens: Vec<u8> = #[]
+}
+
+/// The signed-in user of a request.
+#[derive(Debug, PartialEq)]
+pub struct User {
+    pub id: i64 = 0
+    pub username: String = ""
+    pub email: String = ""
+    pub is_staff: bool = false
+    /// The user's permissions, granted directly and through their groups.
+    pub permissions: Vec<String> = #[]
+
+    /// Whether the user has `permission`; a superuser has `*`, which matches
+    /// every permission.
+    pub fn has_perm(&self, permission: String) -> bool {
+        self.permissions.contains(permission) || self.permissions.contains("*")
+    }
+}
+
+/// What a route's policy prepares for its view: the session, the CSRF token,
+/// and the user. The site saves the session after the view runs.
+#[derive(Debug, PartialEq)]
+pub struct State {
+    pub session: Map<String, String> = {}
+    /// The session's id in the database store; "" for the cookie store or a
+    /// session not yet saved.
+    pub session_id: String = ""
+    pub session_changed: bool = false
+    /// Save the session under a new id, as after a sign-in, so a session id an
+    /// attacker planted earlier is useless.
+    pub session_renewed: bool = false
+    pub session_ended: bool = false
+    pub csrf_token: String = ""
+    pub csrf_issued: bool = false
+    pub user: Option<User> = None
+}
+
+/// One request's context, passed to its view along with the request. The
+/// site is built once and never changed afterwards, so every request shares
+/// it.
+pub struct Ctx {
+    pub site: Frozen<Site>
+    /// The route pattern's captures, by name.
+    pub params: Vec<(String, String)>
+    /// The session, CSRF token, and user the route's policy prepared; `None`
+    /// if the policy needs none.
+    pub state: Option<MutexCell<State>> = None
+}
+
+impl Ctx {
+    /// The site's settings.
+    pub fn settings(&self) -> Settings {
+        self.site.settings
+    }
+
+    /// The capture `{name}` of the route's pattern.
+    pub fn param(&self, name: String) -> Option<String> {
+        self.params.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+    }
+
+    /// The capture `{name}` as an integer; `None` if it is missing or not an
+    /// integer.
+    pub fn param_int(&self, name: String) -> Option<i64> {
+        self.param(name).and_then(|v| v.to_i64())
+    }
+
+    /// The URL of the route named `name`, with its captures filled from
+    /// `args`.
+    pub fn reverse(&self, name: String, args: [(String, String)] = []) -> Result<String, errors::Error> {
+        self.site.urls.reverse(name, args)
+    }
+
+    /// A connection from the pool for this request; it returns to the pool
+    /// when its last reference is dropped.
+    pub fn db(&self) -> Result<crate::db::Db, errors::Error> {
+        match self.site.pool {
+            Some(p) => p.acquire()
+            None => Err(errors::new("wings: this site has no database; declare a migration in an app or add [database] to settings.toml"))
+        }
+    }
+
+    /// The URL of the static file `file`, under the build's hashed prefix.
+    pub fn static_url(&self, file: String) -> String {
+        self.site.static_prefix + file.trim_start_matches('/')
+    }
+
+    /// The session value stored under `key`.
+    pub fn session(&self, key: String) -> Option<String> {
+        self.state.and_then(|s| s.with(|st| st.session.get(key)))
+    }
+
+    /// Stores `value` in the session under `key`.
+    pub fn set_session(&self, key: String, value: String) -> Result<(), errors::Error> {
+        let state = self.stateful()?
+        let _ = state.update(|mut st| {
+            st.session[key] = value
+            st.session_changed = true
+            st
+        })
+        Ok(())
+    }
+
+    /// Removes the session value stored under `key`.
+    pub fn remove_session(&self, key: String) -> Result<(), errors::Error> {
+        let state = self.stateful()?
+        let _ = state.update(|mut st| {
+            if st.session.remove(key).is_some() {
+                st.session_changed = true
+            }
+            st
+        })
+        Ok(())
+    }
+
+    /// Ends the session: its data is deleted and its cookie removed.
+    pub fn end_session(&self) -> Result<(), errors::Error> {
+        let state = self.stateful()?
+        let _ = state.update(|mut st| {
+            st.session = {}
+            st.session_ended = true
+            st.user = None
+            st
+        })
+        Ok(())
+    }
+
+    /// Stores the session under a new id from now on, as signing in does.
+    pub fn renew_session(&self) -> Result<(), errors::Error> {
+        let state = self.stateful()?
+        let _ = state.update(|mut st| {
+            st.session_renewed = true
+            st.session_changed = true
+            st
+        })
+        Ok(())
+    }
+
+    /// The CSRF token a form sends back in `[csrf] field`; "" if the route's
+    /// policy has no `csrf`.
+    pub fn csrf_token(&self) -> String {
+        self.state.map(|s| s.with(|st| st.csrf_token)).unwrap_or("")
+    }
+
+    /// The signed-in user, on a route whose policy has a session or login.
+    pub fn user(&self) -> Option<User> {
+        self.state.and_then(|s| s.with(|st| st.user))
+    }
+
+    /// Sets the request's user, as signing in and out do.
+    pub fn set_user(&self, user: Option<User>) -> Result<(), errors::Error> {
+        let state = self.stateful()?
+        let _ = state.update(|mut st| {
+            st.user = user
+            st
+        })
+        Ok(())
+    }
+
+    fn stateful(&self) -> Result<MutexCell<State>, errors::Error> {
+        self.state.ok_or_else(|| errors::new("wings: this route keeps no session; give its policy `session: Some(true)` or a login"))
+    }
+}
+
+/// The template `name` rendered with `data`, as an HTML page. `data` must
+/// encode as an object; the context adds `static`, the static files' URL
+/// prefix.
+pub fn render<T>(ctx: Ctx, name: String, data: T) -> Result<http::Response, HttpError> {
+    let page = page_data(ctx, json::encode::<T>(data)?)?
+    let html = ctx.site.templates.render(name, page)?
+    Ok(html_response(200, html))
+}
+
+/// Like `render`, with the `extra` values added to `data`'s fields.
+pub fn render_with<T>(ctx: Ctx, name: String, data: T, extra: Vec<(String, json::Value)>) -> Result<http::Response, HttpError> {
+    let mut page = page_data(ctx, json::encode::<T>(data)?)?
+    for (key, value) in extra { json::set(&mut page, key, value) }
+    Ok(html_response(200, ctx.site.templates.render(name, page)?))
+}
+
+/// Like `render`, but each value in `html` is inserted without escaping. Use
+/// it for HTML the site produced or sanitized itself, such as rendered
+/// Markdown; anything a visitor wrote belongs in `data`, which is escaped. A
+/// template may use these values only between tags, not inside one. `extra`
+/// works as in `render_with`.
+pub fn render_html<T>(ctx: Ctx, name: String, data: T, html: Vec<(String, String)>, extra: Vec<(String, json::Value)> = #[]) -> Result<http::Response, HttpError> {
+    // The template escapes every value, so each HTML value goes in as a
+    // placeholder no one could have written, which is replaced afterwards.
+    let mark = hex::encode(rand::bytes(16)?)
+    let mut values = extra
+    for i in 0..html.len() { values.push((html[i].0, json::Value::String(f"{mark}-{i}-"))) }
+    let mut text = render_with::<T>(ctx, name, data, values)?.body
+    for i in 0..html.len() { text = text.replace(f"{mark}-{i}-", html[i].1) }
+    Ok(html_response(200, text))
+}
+
+/// The data a template sees: the view's data plus what the context adds.
+fn page_data(ctx: Ctx, encoded: String) -> Result<json::Value, errors::Error> {
+    let mut page = json::parse(encoded)?
+    if json::keys(page).is_none() {
+        return Err(errors::new("wings: a page's data is a struct, which encodes as an object"))
+    }
+    json::set(&mut page, "static", json::Value::String(ctx.site.static_prefix))
+    if let Some(state) = ctx.state {
+        let st = state.get()
+        json::set(&mut page, "csrf_token", json::Value::String(st.csrf_token))
+        json::set(&mut page, "csrf_field", json::Value::String(ctx.site.settings.csrf.field))
+        if let Some(user) = st.user {
+            json::set(&mut page, "user", json::to_value(user)?)
+        }
+    }
+    Ok(page)
+}
+
+/// `html` as a page with `status`.
+pub fn html_response(status: i64, html: String) -> http::Response {
+    http::Response::text(status, html).with_header("Content-Type", "text/html; charset=utf-8")
+}
+
+/// A `303 See Other` redirect to `url`, the usual response to a submitted
+/// form.
+pub fn redirect(url: String) -> Result<http::Response, HttpError> {
+    Ok(http::Response::text(303, "").with_header("Location", url))
+}
+
+/// `value` as a JSON body with `status`.
+pub fn json<T>(status: i64, value: T) -> Result<http::Response, HttpError> {
+    Ok(http::Response::json(status, json::encode::<T>(value)?))
+}
+
+/// `body` as plain text with `status`.
+pub fn text(status: i64, body: String) -> Result<http::Response, HttpError> {
+    Ok(http::Response::text(status, body))
+}
+
+struct ErrorPage {
+    status: i64
+    message: String
+    path: String
+}
+
+/// The error page for `err` in response to `r`: the template
+/// `errors/<status>.html` if the site has one, plain text otherwise. The
+/// message is shown only in debug mode, so error details never reach visitors
+/// of a live site. In debug mode, a server error or a 404 shows the debug
+/// page.
+pub fn error_page(site: Frozen<Site>, r: http::Request, err: HttpError) -> http::Response {
+    if site.settings.server.debug && (err.status >= 500 || err.status == 404) {
+        return debug::page(site, r, err)
+    }
+    let path = r.path
+    let message = if site.settings.server.debug || err.status < 500 { err.message } else { "internal server error" }
+    let name = f"errors/{err.status}.html"
+    if site.templates.has(name) {
+        let rendered = json::to_value(ErrorPage { status: err.status, message, path }).and_then(|mut page| {
+            json::set(&mut page, "static", json::Value::String(site.static_prefix))
+            site.templates.render(name, page)
+        })
+        match rendered {
+            Ok(html) => return html_response(err.status, html)
+            Err(e) => eprintln(f"wings: {name}: {e}")
+        }
+    }
+    http::Response::text(err.status, f"{err.status} {message}")
+}
+
+/// The site's address, for links used outside the site: `[server]
+/// base_url`, or the scheme and host `r` was sent to (through the proxies in
+/// `[server] trusted_proxies`). It has no trailing `/`.
+pub fn site_url(ctx: Ctx, r: http::Request) -> String {
+    let server = ctx.site.settings.server
+    if server.base_url != "" {
+        return server.base_url.trim_end_matches('/')
+    }
+    proxy::base_url(r, proxy::Proxies { trusted: server.trusted_proxies })
+}
+
+/// `path` on this site as an absolute URL (see `site_url`); an absolute URL
+/// is returned unchanged.
+pub fn absolute(ctx: Ctx, r: http::Request, path: String) -> String {
+    if path.starts_with("https://") || path.starts_with("http://") { path } else { site_url(ctx, r) + path }
+}
+
+/// Whether `target` is a path on this site, so redirecting a visitor to it
+/// cannot lead to another site. Browsers treat `//host` and `/\host` as
+/// another site, and ignore tabs and line breaks when deciding.
+pub fn is_local_path(target: String) -> bool {
+    target.starts_with("/") && !target.starts_with("//") && !target.chars().any(|c| c == '\\' || c.is_control())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_path
+
+    #[test]
+    fn only_a_path_on_this_site_is_local() {
+        for path in ["/", "/a/b?c=1#d", "/ü"] { assert(is_local_path(path), path) }
+        for elsewhere in ["", "a", "https://evil.com", "//evil.com", "/\\evil.com", "\\\\evil.com", "/\t/evil.com", "/\n/evil.com", "/\r\n/evil.com", "\t//evil.com"] {
+            assert(!is_local_path(elsewhere), elsewhere)
+        }
+    }
+}

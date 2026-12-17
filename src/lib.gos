@@ -1,0 +1,982 @@
+// Gossamer Wings: a full-stack web framework over std::http, sqlx, and
+// html::template.
+//
+// A project passes its apps to `wings::main`:
+//
+//     fn main() { wings::main(#[blog::app(), shop::app()]) }
+//
+// which reads `settings.toml` and runs the command the program was started
+// with: `run` (the default) serves the site, `migrate` applies the apps'
+// migrations, `routes` lists the routes, and `check` loads everything and
+// reports any problems.
+
+use {
+    std::{env, errors, fs, http, http::middleware, http::websocket, io, process, term, time, tls}
+    std::time::Location
+    std::crypto::{hmac, rand}
+    std::encoding::json
+    std::sync::MutexCell
+    sqlx::migrate::Migration
+    crate::{agents, auth, cache, db, debug, deploy, devtools, events, mail, settings, state, statics, templates, urls, views}
+    crate::settings::Settings
+    crate::events::Event
+    crate::urls::{Match, Route, SocketView, View}
+    crate::views::{Ctx, HttpError, Keys, Site}
+}
+
+/// The version of Wings.
+pub const VERSION: String = "0.1.0"
+
+/// The Wings skill card (`src/SKILL.md`), embedded when Wings is built and
+/// served by `wings mcp` as `wings://skill-card`. A missing card fails the
+/// build.
+pub const SKILL_CARD: String = comptime { fs::read_to_string("SKILL.md").unwrap() }
+
+/// One app of a project: its routes, the migrations for its tables, and the
+/// folders for its templates and static files.
+pub struct App {
+    pub name: String
+    pub urls: Vec<Route> = #[]
+    pub migrations: Vec<Migration> = #[]
+    /// A folder of templates, searched before the project's.
+    pub templates: String = ""
+    /// A folder of static files, searched before the project's.
+    pub statics: String = ""
+    /// Other folders the app reads at run time, such as its messages or
+    /// Markdown pages, which `wings build` packages with the site.
+    pub folders: Vec<String> = #[]
+    /// Tools the app offers agents, in addition to its `agent` routes.
+    pub tools: Vec<agents::Tool> = #[]
+    /// Templates the app includes, as `(name, text)`, used unless the project
+    /// has a template of the same name.
+    pub default_templates: Vec<(String, String)> = #[]
+    /// Commands the app adds to `wings`: `wings <name> [args]` runs one.
+    pub commands: Vec<Command> = #[]
+}
+
+/// A command an app adds to `wings`. It runs in the project's folder with the
+/// site's settings and the arguments after its name, and opens the database
+/// itself if it needs one (`wings::db::open(settings)`).
+pub struct Command {
+    pub name: String
+    /// One line for `wings help`.
+    pub about: String
+    pub run: Fn(Settings, Vec<String>) -> Result<(), errors::Error>
+}
+
+/// The built-in commands of `wings` and the project's program, which no app
+/// command may use.
+pub const BUILT_IN_COMMANDS: [String; 17] = [
+    "new", "startapp", "run", "migrate", "routes", "check", "createsuperuser", "agent-key", "build", "mcp"
+    "version", "help", "commands", "folders", "mcp-list", "mcp-call", "clearcache"
+]
+
+/// Every command the `apps` add, in app order. A name that is not a plain
+/// word (lowercase letters, digits, `-`, `_`), that a built-in command uses, or
+/// that two apps add, is an error naming the app.
+pub fn commands_of(apps: Vec<App>) -> Result<Vec<Command>, errors::Error> {
+    let mut all: Vec<Command> = #[]
+    for app in apps {
+        for c in app.commands {
+            if c.name == "" || !c.name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_') {
+                return Err(errors::new(f"wings: app {app.name}: the command name \"{c.name}\" may hold only lowercase letters, digits, - and _"))
+            }
+            if BUILT_IN_COMMANDS.contains(c.name) {
+                return Err(errors::new(f"wings: app {app.name}: {c.name} is a built-in command"))
+            }
+            if all.any(|other| other.name == c.name) {
+                return Err(errors::new(f"wings: app {app.name}: another app already adds the command {c.name}"))
+            }
+            all.push(c)
+        }
+    }
+    Ok(all)
+}
+
+/// The site built from `apps` and `settings`: their routes in order, their
+/// template and static folders before the project's, and the database pool if
+/// the site uses a database (see `uses_database`).
+pub fn site(settings: Settings, apps: Vec<App>) -> Result<Site, errors::Error> {
+    let mut s = site_without_database(settings, apps)?
+    if uses_database(settings, apps) {
+        s.pool = Some(db::pool(settings)?)
+    }
+    if settings.cache.enabled {
+        s.cache = Some(cache::open(settings)?)
+    }
+    Ok(s)
+}
+
+/// Whether the site stores data: an app has migrations, or `settings.toml` (or
+/// a `GOSWINGS_DATABASE_*` variable) configures `[database]`. Otherwise the
+/// site runs with no database.
+pub fn uses_database(settings: Settings, apps: Vec<App>) -> bool {
+    apps.any(|app| !app.migrations.is_empty()) || json::get(settings.raw, "database").is_some()
+}
+
+/// The site built from `apps`, without a database pool, for the development
+/// tools to read while a running server has the database open.
+pub fn site_without_database(settings: Settings, apps: Vec<App>) -> Result<Site, errors::Error> {
+    let mut routes: Vec<Route> = #[]
+    let mut template_dirs: Vec<String> = #[]
+    let mut tools: Vec<agents::Tool> = #[]
+    let mut migrations: Vec<Migration> = #[]
+    for app in apps {
+        migrations.extend(app.migrations)
+        routes.extend(app.urls.map(|r| {
+            let mut owned = r
+            owned.app = app.name
+            owned
+        }))
+        tools.extend(app.tools)
+        if app.templates != "" { template_dirs.push(app.templates) }
+    }
+    template_dirs.extend(settings.templates.dirs)
+    let hash = statics::content_hash(static_dirs(settings, apps))?
+    db::register_drivers()
+    let compiled = urls::compile_all(routes)?
+    agents::check_names(compiled, tools)?
+    let mut t = templates::new(template_dirs, settings.server.debug)
+    for app in apps {
+        for (name, text) in app.default_templates {
+            t.fallback(name, text)
+        }
+    }
+    Ok(Site {
+        settings
+        urls: compiled
+        templates: t
+        pool: None
+        static_prefix: statics::prefix(settings.statics.url, hash)
+        tools
+        keys: keys(settings, compiled.stateful() || settings.agents.enabled)?
+        mailer: mail::mailer(settings)
+        time_zone: Location::lookup(settings.time.zone)?
+        migrations
+    })
+}
+
+/// The keys derived from `[secret] key`, one per use. A site that signs
+/// nothing needs no key; otherwise it needs `[secret] key`, except in debug
+/// mode, where a key generated at startup is used until the process ends.
+pub fn keys(settings: Settings, needed: bool) -> Result<Keys, errors::Error> {
+    let mut secret = settings.secret.key.bytes()
+    if secret.is_empty() {
+        if needed && !settings.server.debug {
+            return Err(errors::new("wings: [secret] key is required to sign sessions and CSRF tokens; set it, or GOSWINGS_SECRET_KEY, to a long random string"))
+        }
+        secret = rand::bytes(32)?
+    }
+    let derive = |purpose: String| hmac::sha256_mac(secret, f"wings/{purpose}".bytes())
+    Ok(Keys { session: derive("session"), csrf: derive("csrf"), tokens: derive("tokens") })
+}
+
+/// The folders static files are served from: each app's, then the
+/// project's.
+pub fn static_dirs(settings: Settings, apps: Vec<App>) -> Vec<String> {
+    let mut dirs = apps.filter(|a| a.statics != "").map(|a| a.statics)
+    dirs.extend(settings.statics.dirs)
+    dirs
+}
+
+/// Serves `site`: static files under the hashed prefix, the agents endpoint if
+/// `[agents]` enables it, then the matching route, or an error page if no route
+/// matches.
+pub struct Handler {
+    pub site: Frozen<Site>
+    pub static_dirs: Vec<String>
+    /// The path prefix of static URLs (`/static/`), so other requests skip the
+    /// static folders; if empty, every request checks them.
+    pub static_base: String = ""
+    /// The agents endpoint, if `[agents] enabled` is set (see `handler`).
+    pub agents: Option<agents::Endpoint> = None
+}
+
+/// The handler that serves `site`, with the agents endpoint if `[agents]`
+/// enables it.
+pub fn handler(site: Site, static_dirs: Vec<String> = #[], static_base: String = "") -> Handler {
+    if site.settings.server.debug {
+        debug::start()
+    }
+    let frozen = Frozen::new(site)
+    let endpoint = if frozen.settings.agents.enabled { Some(agents::endpoint(frozen)) } else { None }
+    Handler { site: frozen, static_dirs, static_base, agents: endpoint }
+}
+
+impl http::Handler for Handler {
+    fn serve(&self, r: http::Request) -> http::Response {
+        // `statics::serve` builds the static base per request; an app with
+        // no static folders skips it entirely.
+        if !self.static_dirs.is_empty() &&
+            (self.static_base == "" || r.path.starts_with(self.static_base)) &&
+            let Some(answer) = statics::serve(self.site.settings.statics.url, self.static_dirs, r)
+        {
+            return answer
+        }
+        if let Some(endpoint) = self.agents && r.path == self.site.settings.agents.url {
+            return endpoint.serve(r)
+        }
+        self.route(r)
+    }
+}
+
+// A CORS preflight: an `OPTIONS` request that names the method it asks about.
+fn is_preflight(r: http::Request) -> bool {
+    r.method == "OPTIONS" && r.headers.iter().any(|(name, _)| name.to_lowercase() == "access-control-request-method")
+}
+
+impl Handler {
+    // Routing reads the site in place, so a request copies it only once, into
+    // the context for its view. With no observers, a request builds no events
+    // and does not read the clock.
+    fn route(&self, r: http::Request) -> http::Response {
+        if self.site.observers.is_empty() {
+            let response, _ = self.respond(r, false)
+            return response
+        }
+        let start = time::Instant::now()
+        let response, route = self.respond(r, true)
+        self.emit(Event::Answered { route, status: response.status, micros: start.elapsed().as_micros() as i64 })
+        response
+    }
+
+    fn emit(&self, e: Event) {
+        for observer in self.site.observers {
+            observer(e)
+        }
+    }
+
+    // The response to `r`, and the name of the route that handled it ("" if
+    // none did). `observed` says whether to raise events.
+    fn respond(&self, r: http::Request, observed: bool) -> (http::Response, String) {
+        // Reading the upgrade headers means scanning every header line, so it
+        // only happens when a `socket` route exists.
+        let upgrade = self.site.urls.has_socket_routes() && websocket::is_websocket_upgrade(r)
+        match self.site.urls.resolve(r.method, r.path, upgrade: upgrade) {
+            Match::Found(view, params, index) => {
+                let route = if observed { self.site.urls.event_name(index) } else { "" }
+                if observed {
+                    self.emit(Event::Matched { route, method: r.method, path: r.path })
+                }
+                let response = match self.site.urls.plan(index) {
+                    None => self.answer(view, r, params, None, route, observed)
+                    Some(plan) => match plan.check(r) {
+                        Some(Ok(refused)) => plan.finish(refused)
+                        Some(Err(e)) => plan.finish(views::error_page(self.site, r, e))
+                        None if plan.stateful() => match state::open(self.site, plan, r) {
+                            Ok(st) => plan.finish(state::close(self.site, r, st, self.answer(view, r, params, Some(st), route, observed)))
+                            Err(refused) => plan.finish(refused)
+                        }
+                        None => plan.finish(self.answer(view, r, params, None, route, observed))
+                    }
+                }
+                (response, route)
+            }
+            Match::WrongMethod(allowed) => {
+                if is_preflight(r) && let Some(answer) = self.site.urls.preflight(r.path) {
+                    return (answer, "")
+                }
+                let page = views::error_page(self.site, r, HttpError { status: 405, message: "method not allowed" })
+                (page.with_header("Allow", allowed.join(", ")), "")
+            }
+            Match::UpgradeRequired => {
+                let page = views::error_page(self.site, r, HttpError { status: 426, message: "upgrade required" })
+                (page.with_header("Upgrade", "websocket"), "")
+            }
+            Match::Upgrade(handler, params) => {
+                let response = match websocket::upgrade(r, Upgraded { request: r, handler, ctx: Ctx { site: self.site, params } }) {
+                    Ok(response) => response
+                    Err(e) => views::error_page(self.site, r, HttpError::bad_request(f"{e}"))
+                }
+                (response, "")
+            }
+            Match::NotFound => {
+                if observed {
+                    self.emit(Event::NotFound { method: r.method, path: r.path })
+                }
+                (views::error_page(self.site, r, HttpError::not_found()), "")
+            }
+        }
+    }
+
+    // The view's response, or the error page for the error it returned.
+    fn answer(&self, view: View, r: http::Request, params: Vec<(String, String)>, st: Option<MutexCell<views::State>>, route: String, observed: bool) -> http::Response {
+        match view(r, Ctx { site: self.site, params, state: st }) {
+            Ok(response) => response
+            Err(e) => {
+                if observed {
+                    self.emit(Event::Failed { route, error: e.message })
+                }
+                views::error_page(self.site, r, e)
+            }
+        }
+    }
+}
+
+// A socket route's handler and its arguments, run on the upgraded
+// connection.
+struct Upgraded {
+    request: http::Request
+    handler: SocketView
+    ctx: Ctx
+}
+
+impl Upgraded {
+    fn handle(&self, ws: websocket::Conn) {
+        (self.handler)(self.request, ws, self.ctx)
+    }
+}
+
+/// The response from the route that matches `r`, or the error page. A
+/// WebSocket upgrade goes to the `socket` routes, and its connection is passed
+/// to the route's handler.
+pub fn dispatch(site: Site, r: http::Request) -> http::Response {
+    handler(site).serve(r)
+}
+
+/// Reads `settings.toml` and runs the command the program was started with,
+/// for `apps`. On failure it prints the error and exits with status 1. While
+/// the site serves, `observers` are notified of every request's events (see
+/// `events`).
+pub fn main(apps: Vec<App>, observers: Vec<events::Observer> = #[]) {
+    let args = env::args()
+    if let Err(e) = run_command(args, apps, observers) {
+        eprintln(f"wings {args.first().unwrap_or("run")}: {e}")
+        process::exit(1)
+    }
+}
+
+/// Runs the command in `args` (`run` if empty) for `apps`, with the settings
+/// from `settings.toml`.
+pub fn run_command(args: Vec<String>, apps: Vec<App>, observers: Vec<events::Observer> = #[]) -> Result<(), errors::Error> {
+    let command = args.first().unwrap_or("run")
+    let argc = args.len()
+    let settings = settings::load("settings.toml")?
+    let added = commands_of(apps)?
+    if let Some(c) = added.iter().find(|c| c.name == command) {
+        return (c.run)(settings, args[1..].to_vec())
+    }
+    if command == "mcp-call" {
+        let Some(tool) = args.get(1) else {
+            return Err(errors::new("mcp-call takes the tool's name"))
+        }
+        return devtools::call_from_stdin(settings, apps, tool)
+    }
+    if command == "agent-key" {
+        let Some(username) = args.get(1) else {
+            return Err(errors::new("agent-key takes a username, and a name for the key"))
+        }
+        return agent_key(settings, apps, username, args.get(2).unwrap_or("agent"))
+    }
+    if argc > 1 {
+        return Err(errors::new(f"{command} takes no arguments"))
+    }
+    match command {
+        "mcp-list" => devtools::print_list(settings, apps)
+        "run" => serve(settings, apps, observers: observers)
+        "migrate" => migrate(settings, apps)
+        "routes" => routes(settings, apps)
+        "check" => check(settings, apps)
+        "folders" => print_folders(settings, apps)
+        "createsuperuser" => create_superuser(settings, apps)
+        "clearcache" => {
+            println(f"wings: removed {cache::clear(settings)?} cached entries")
+            Ok(())
+        }
+        "commands" => {
+            print_commands(added)
+            Ok(())
+        }
+        _ => {
+            let extra = if added.is_empty() { "" } else { f"; the project's apps add {added.map(|c| c.name).join(", ")}" }
+            Err(errors::new(f"unknown command; the commands are run, migrate, routes, check, createsuperuser, clearcache, agent-key, mcp-list, and mcp-call{extra}"))
+        }
+    }
+}
+
+// The commands the project's apps add, one per line, for `wings help`.
+fn print_commands(added: Vec<Command>) {
+    if added.is_empty() {
+        return
+    }
+    println("commands the project's apps add:\n")
+    let width = added.map(|c| c.name.len()).iter().max().unwrap_or(0)
+    for c in added {
+        println(f"  {c.name}{" ".repeat(width - c.name.len() + 2)}{c.about}")
+    }
+}
+
+// The site's database, which must have `wings::auth`'s tables.
+fn auth_db(settings: Settings, apps: Vec<App>) -> Result<db::Db, errors::Error> {
+    if !apps.any(|a| a.name == "auth") {
+        return Err(errors::new("wings: list wings::auth::app() among the project's apps first"))
+    }
+    db::register_drivers()
+    db::open(settings)
+}
+
+/// Creates a superuser from a username, an email, and a password read from
+/// standard input; a terminal reads the password without echo.
+pub fn create_superuser(settings: Settings, apps: Vec<App>) -> Result<(), errors::Error> {
+    let mut conn = auth_db(settings, apps)?
+    let username = prompt("Username: ")?
+    let email = prompt("Email: ")?
+    let password = if term::is_terminal(term::STDIN) { term::read_password("Password: ")? } else { prompt("")? }
+    let errors = web::validate::password("password", password, web::validate::PasswordRules { min_len: settings.auth.password_min_len })
+    if !errors.is_empty() {
+        return Err(errors::new(f"the password {errors.get("password")}"))
+    }
+    let id = auth::create_user(&mut conn, username, email, password, is_staff: true, is_superuser: true)?
+    println(f"wings: created superuser {username} (id {id})")
+    Ok(())
+}
+
+fn prompt(label: String) -> Result<String, errors::Error> {
+    if label != "" {
+        print(label)
+    }
+    let mut line = ""
+    io::stdin().read_line(&mut line)?
+    Ok(line.trim())
+}
+
+/// Issues an API key for agents to the user `username`, and prints it once.
+pub fn agent_key(settings: Settings, apps: Vec<App>, username: String, name: String) -> Result<(), errors::Error> {
+    let mut conn = auth_db(settings, apps)?
+    let Some(account) = auth::find_user(&mut conn, username)? else {
+        return Err(errors::new(f"wings: no user is named {username}"))
+    }
+    let key = auth::create_api_key(&mut conn, account.id, name)?
+    println(f"wings: an agent key for {account.username}, shown once:")
+    println(key)
+    if !settings.agents.enabled {
+        println("wings: [agents] enabled is false, so the site answers no agent until it is turned on")
+    }
+    Ok(())
+}
+
+/// Serves the site at `[server] addr` until the process is stopped,
+/// notifying `observers` of each request's events.
+pub fn serve(settings: Settings, apps: Vec<App>, observers: Vec<events::Observer> = #[]) -> Result<(), errors::Error> {
+    let mut s = site(settings, apps)?
+    s.observers = observers
+    let handler = handler(s, static_dirs(settings, apps), statics::base(settings.statics.url))
+    let secure = tls_listener(settings)?
+    let server = server(settings)
+    server.listen(settings.server.addr)?
+    println(f"wings: serving on http://{server.addr()}/")
+    if let Some(t) = secure {
+        server.listen_tls(t.addr, t.config)?
+        println(f"wings: serving on https://{t.addr}/")
+    }
+    serve_handler(server, handler, settings.server.middleware)
+}
+
+/// The server `serve` runs a site on, configured from `[server]`, without a
+/// listener yet. A debug site can be reloaded while the process runs, so its
+/// server releases the site when it stops.
+pub fn server(settings: Settings) -> http::Server {
+    http::Server::new().max_body_bytes(settings.server.max_body_bytes).reloadable(settings.server.debug)
+}
+
+/// An HTTPS listener: its address and its certificate.
+pub struct TlsListener {
+    pub addr: String
+    pub config: tls::ServerConfig
+}
+
+/// The HTTPS listener from `[tls]`. Its certificate and key are read now, so
+/// a missing or invalid file stops the site before it serves. `None` if `[tls]
+/// addr` is unset.
+pub fn tls_listener(settings: Settings) -> Result<Option<TlsListener>, errors::Error> {
+    let t = settings.tls
+    if t.addr == "" {
+        return Ok(None)
+    }
+    let cert = fs::read_to_string(t.cert).map_err(|e| errors::wrap(e, f"wings: [tls] cert {t.cert}"))?
+    let key = fs::read_to_string(t.key).map_err(|e| errors::wrap(e, f"wings: [tls] key {t.key}"))?
+    let config = tls::ServerConfig::new(cert, key).map_err(|e| errors::wrap(e, "wings: [tls]"))?
+    Ok(Some(TlsListener { addr: t.addr, config }))
+}
+
+/// Serves `handler` on `server`'s listeners, wrapped in the middleware listed
+/// in `names`, first outermost (see `settings::MIDDLEWARE`). With none listed,
+/// the handler is served unwrapped.
+pub fn serve_handler(server: http::Server, handler: Handler, names: Vec<String>) -> Result<(), errors::Error> {
+    // In debug mode, a view's panic shows the debug page; a live site keeps
+    // the server's plain 500.
+    let server = if handler.site.settings.server.debug {
+        let site = handler.site
+        server.on_panic(|r: http::Request, p: http::Panic| debug::panic_page(site, r, p))
+    } else {
+        server
+    }
+    let Some(innermost) = names.last() else {
+        return server.serve(handler)
+    }
+    let mut chain = wrap(handler, innermost)?
+    for i in (0..names.len() - 1).rev() {
+        chain = wrap(chain, names[i])?
+    }
+    server.serve(chain)
+}
+
+/// `inner` wrapped in the middleware named `name`.
+fn wrap<H: http::Handler>(inner: H, name: String) -> Result<middleware::Chain, errors::Error> {
+    Ok(match name {
+        "request_id" => middleware::request_id(inner)
+        "logger" => middleware::logger(inner)
+        "recoverer" => middleware::recoverer(inner)
+        "etag" => middleware::etag(inner)
+        "security_headers" => middleware::security_headers(inner, middleware::SecurityHeaders::strict())
+        "hsts" => middleware::hsts(inner, middleware::HstsConfig::safe_default())
+        "cors" => middleware::cors(inner, middleware::CorsConfig::permissive())
+        "no_store" => middleware::cache_control(inner, middleware::CacheControl::no_store())
+        "compress_gzip" => middleware::compress_gzip(inner)
+        "safe_defaults" => middleware::safe_defaults(inner)
+        other => return Err(errors::new(f"no middleware is named `{other}`; the names are {settings::MIDDLEWARE.join(", ")}"))
+    })
+}
+
+/// What `wings migrate` reports for a site whose apps have no migrations:
+/// which apps it checked and where tables are declared.
+pub fn nothing_to_migrate(apps: Vec<App>) -> String {
+    if apps.is_empty() {
+        return "wings: nothing to migrate: the site has no apps, so no data model is declared"
+    }
+    let names = apps.map(|app| app.name).join(", ")
+    f"wings: nothing to migrate: no app declares a data model (checked: {names}). To store data, add a migration that creates a table to an app's `migrations()` in src/<app>/mod.gos"
+}
+
+/// Applies every app's pending migrations, in app order. A site with no
+/// migrations has nothing to migrate and opens no database.
+pub fn migrate(settings: Settings, apps: Vec<App>) -> Result<(), errors::Error> {
+    let mut all: Vec<Migration> = #[]
+    for app in apps { all.extend(app.migrations) }
+    if all.is_empty() {
+        println(nothing_to_migrate(apps))
+        return Ok(())
+    }
+    db::register_drivers()
+    let ran = db::migrate(settings, all)?
+    if ran.is_empty() {
+        println("wings: no migrations to apply")
+    }
+    for id in ran { println(f"wings: applied {id}") }
+    Ok(())
+}
+
+/// Prints the routes: each route's method, pattern, and name.
+pub fn routes(_settings: Settings, apps: Vec<App>) -> Result<(), errors::Error> {
+    let mut all: Vec<Route> = #[]
+    for app in apps { all.extend(app.urls) }
+    for (method, pattern, name) in urls::compile_all(all)?.table() {
+        println(f"{method:<7} {pattern:<40} {name}")
+    }
+    Ok(())
+}
+
+// The folders a deployed site needs, as JSON, for `wings build`.
+fn print_folders(settings: Settings, apps: Vec<App>) -> Result<(), errors::Error> {
+    let mut named = static_dirs(settings, apps)
+    named.extend(settings.templates.dirs)
+    for app in apps {
+        if app.templates != "" { named.push(app.templates) }
+        named.extend(app.folders)
+    }
+    println(json::encode(deploy::folders(named)?)?)
+    Ok(())
+}
+
+/// Builds the site without serving it, to check that the settings, the
+/// routes, the database, and every template in the apps' folders load.
+pub fn check(settings: Settings, apps: Vec<App>) -> Result<(), errors::Error> {
+    let s = site(settings, apps)?
+    if let Some(p) = s.pool {
+        let _ = p.acquire()?
+    }
+    println(f"wings: {apps.len()} app(s), {s.urls.table().len()} route(s), static files at {s.static_prefix}")
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, http}
+        std::http::{middleware, websocket}
+        std::sync::MutexCell
+        crate::events::Event
+        crate::Handler
+        crate::settings::Settings
+        crate::templates
+        crate::policy::Policy
+        crate::urls::{compile_all, get, get_with, include, socket}
+        crate::views::{Ctx, HttpError, Site}
+    }
+
+    fn page(_r: http::Request, c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(200, f"page {c.param("room").unwrap_or("")}"))
+    }
+
+    fn echo_room(_r: http::Request, ws: websocket::Conn, c: Ctx) {
+        let room = c.param("room").unwrap_or("")
+        while let Ok(msg) = websocket::recv(ws) {
+            let _ = websocket::send_text(ws, f"{room}: {msg}")
+        }
+    }
+
+    fn site() -> Result<Site, errors::Error> {
+        Ok(Site {
+            settings: Settings {}
+            urls: compile_all(#[get("live/{room}", page), socket("live/{room}", echo_room), socket("only", echo_room)])?
+            templates: templates::new(#[], false)
+            pool: None
+            static_prefix: "/static/"
+        })
+    }
+
+    #[test]
+    fn a_site_uses_a_database_only_when_it_stores_data() -> Result<(), errors::Error> {
+        let plain = crate::settings::parse("[server]\ndebug = true\n", {})?
+        let configured = crate::settings::parse("[database]\nurl = \"data\"\n", {})?
+        let from_env = crate::settings::parse("", { "GOSWINGS_DATABASE_URL": "data" })?
+        let pages = crate::App { name: "pages" }
+        let notes = crate::App {
+            name: "notes"
+            migrations: #[sqlx::migrate::Migration {
+                id: "notes.0001"
+                steps: #[sqlx::migrate::Step::CreateTable("notes", #[sqlx::migrate::column("id", sqlx::migrate::Type::Id)])]
+            }]
+        }
+        assert(!crate::uses_database(plain, #[pages]))
+        assert(crate::uses_database(configured, #[pages]))
+        assert(crate::uses_database(from_env, #[pages]))
+        assert(crate::uses_database(plain, #[pages, notes]))
+        let s = crate::site(plain, #[pages])?
+        assert(s.pool.is_none())
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_to_migrate_names_the_apps_it_checked() {
+        let pages = crate::App { name: "pages" }
+        let blog = crate::App { name: "blog" }
+        assert_eq(
+            crate::nothing_to_migrate(#[pages, blog])
+            "wings: nothing to migrate: no app declares a data model (checked: pages, blog). To store data, add a migration that creates a table to an app's `migrations()` in src/<app>/mod.gos"
+        )
+        assert_eq(
+            crate::nothing_to_migrate(#[])
+            "wings: nothing to migrate: the site has no apps, so no data model is declared"
+        )
+    }
+
+    fn debug_and_link(_r: http::Request, c: Ctx) -> Result<http::Response, HttpError> {
+        let link = c.reverse("room", #[("room", "lobby")]).unwrap_or("")
+        Ok(http::Response::text(200, f"{c.site.settings.server.debug} {link}"))
+    }
+
+    #[test]
+    fn a_view_reads_the_site_it_is_handed() -> Result<(), errors::Error> {
+        let s = Site {
+            settings: Settings {}
+            urls: compile_all(#[get("live/{room}", page, name: "room"), get("about", debug_and_link)])?
+            templates: templates::new(#[], false)
+            pool: None
+            static_prefix: "/static/"
+        }
+        let request = http::Request { method: "GET", path: "/about", query: "", headers: #[], body: "" }
+        assert_eq(debug_and_link(request, Ctx { site: Frozen::new(s), params: #[] })?.body, "false /live/lobby")
+        assert_eq(crate::dispatch(s, request).body, "false /live/lobby")
+        Ok(())
+    }
+
+    #[test]
+    fn an_app_command_runs_with_its_arguments() -> Result<(), errors::Error> {
+        let heard: MutexCell<Vec<String>> = MutexCell::new(#[])
+        let greet = crate::Command {
+            name: "greet"
+            about: "Greets someone"
+            run: |_settings, args| {
+                let _ = heard.update(|mut v| {
+                    v.extend(args)
+                    v
+                })
+                Ok(())
+            }
+        }
+        crate::run_command(#["greet", "Ada", "Lovelace"], #[crate::App { name: "hello", commands: #[greet] }])?
+        assert_eq(heard.get(), #["Ada", "Lovelace"])
+        let unknown = crate::run_command(#["wave"], #[crate::App { name: "hello", commands: #[greet] }])
+        assert(unknown.is_err_and(|e| e.message().contains("greet")), "the error names the commands the apps add")
+        Ok(())
+    }
+
+    #[test]
+    fn an_app_command_needs_a_plain_name_of_its_own() {
+        let quiet = |_s: Settings, _a: Vec<String>| -> Result<(), errors::Error> { Ok(()) }
+        let named = |name: String| crate::Command { name, about: "", run: quiet }
+        let app = |name: String, commands: Vec<crate::Command>| crate::App { name, commands }
+        assert(crate::commands_of(#[app("a", #[named("export-csv")])]).is_ok())
+        assert(crate::commands_of(#[app("a", #[named("Export")])]).is_err())
+        assert(crate::commands_of(#[app("a", #[named("migrate")])]).is_err())
+        assert(crate::commands_of(#[app("a", #[named("x")]), app("b", #[named("x")])]).is_err())
+    }
+
+    #[test]
+    fn the_skill_card_is_embedded() {
+        assert(crate::SKILL_CARD.starts_with("# Gossamer Wings - Skill Card"))
+        assert(crate::SKILL_CARD.contains("wings_request"))
+    }
+
+    fn serve_site(server: http::Server) -> Result<(), errors::Error> {
+        crate::serve_handler(server, Handler { site: Frozen::new(site()?), static_dirs: #[] }, #[])
+    }
+
+    fn serve_with(server: http::Server, names: Vec<String>) -> Result<(), errors::Error> {
+        crate::serve_handler(server, Handler { site: Frozen::new(site()?), static_dirs: #[] }, names)
+    }
+
+    // The headers of a page's response, served with the middleware in `names`.
+    fn page_headers(names: Vec<String>) -> Result<Vec<String>, errors::Error> {
+        let server = http::Server::new()
+        server.listen("127.0.0.1:0")?
+        let base = server.addr()
+        let mut headers: Result<Vec<String>, errors::Error> = Ok(#[])
+        cohort {
+            let serving = spawn(|| serve_with(server, names))
+            headers = http::get(f"http://{base}/live/lobby", #[]).map(|page| page.headers.map(|(k, _)| k.to_lowercase()))
+            server.shutdown(1000)
+            let _ = serving.join()
+        }?
+        headers
+    }
+
+    fn ok(r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(200, f"ok {r.path}"))
+    }
+
+    fn policy_site() -> Result<Site, errors::Error> {
+        let no_store = Policy { cache: Some(middleware::CacheControl::no_store()) }
+        let mut routes = #[
+            get("a", ok, policy: no_store)
+            get("b", ok)
+            get("c", ok, policy: Policy { cors: Some(middleware::CorsConfig::permissive()) })
+        ]
+        routes.extend(include("g/", #[get("x", ok), get("y", ok, policy: Policy { cache: Some(middleware::CacheControl::immutable_for(60)) })], policy: no_store))
+        Ok(Site {
+            settings: Settings {}
+            urls: compile_all(routes)?
+            templates: templates::new(#[], false)
+            pool: None
+            static_prefix: "/static/"
+        })
+    }
+
+    fn serve_policy_site(server: http::Server) -> Result<(), errors::Error> {
+        crate::serve_handler(server, Handler { site: Frozen::new(policy_site()?), static_dirs: #[] }, #[])
+    }
+
+    // The status and lowercase headers of the response to `method` on `path`.
+    fn fetch(method: String, path: String, headers: Vec<(String, String)>) -> Result<(i64, Vec<(String, String)>), errors::Error> {
+        let server = http::Server::new()
+        server.listen("127.0.0.1:0")?
+        let base = server.addr()
+        let mut answer: Result<(i64, Vec<(String, String)>), errors::Error> = Ok((0, #[]))
+        cohort {
+            let serving = spawn(|| serve_policy_site(server))
+            answer = http::request(method, f"http://{base}{path}", "", headers).map(|resp| (resp.status, resp.headers.map(|(k, v)| (k.to_lowercase(), v))))
+            server.shutdown(1000)
+            let _ = serving.join()
+        }?
+        answer
+    }
+
+    fn header(headers: Vec<(String, String)>, name: String) -> Option<String> {
+        headers.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+    }
+
+    struct Show {
+        id: i64
+        page: i64 = 1
+    }
+
+    fn show(_r: http::Request, input: Show, _c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(200, f"post {input.id} page {input.page}"))
+    }
+
+    fn typed_site() -> Result<Site, errors::Error> {
+        Ok(Site {
+            settings: Settings {}
+            urls: compile_all(#[get_with::<Show>("posts/{id}", show)])?
+            templates: templates::new(#[], false)
+            pool: None
+            static_prefix: "/static/"
+        })
+    }
+
+    #[test]
+    fn a_typed_route_hands_its_view_the_decoded_input() -> Result<(), errors::Error> {
+        let site = typed_site()?
+        let answer = crate::dispatch(site, http::Request { method: "GET", path: "/posts/7", query: "page=3", headers: #[], body: "" })
+        assert_eq(answer.status, 200)
+        assert_eq(answer.body, "post 7 page 3")
+        Ok(())
+    }
+
+    #[test]
+    fn a_typed_route_answers_400_before_the_view_runs() -> Result<(), errors::Error> {
+        let site = typed_site()?
+        let answer = crate::dispatch(site, http::Request { method: "GET", path: "/posts/seven", query: "", headers: #[], body: "" })
+        assert_eq(answer.status, 400)
+        assert(answer.body.contains("id"), answer.body)
+        assert(!answer.body.contains("post "), answer.body)
+        Ok(())
+    }
+
+    fn failing(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        Err(HttpError::bad_request("nope"))
+    }
+
+    fn describe(e: Event) -> String {
+        match e {
+            Event::Matched { route, method, path } => f"matched {route} {method} {path}"
+            Event::Answered { route, status, micros } => f"answered {route} {status} {micros >= 0}"
+            Event::Failed { route, error } => f"failed {route} {error}"
+            Event::NotFound { method, path } => f"not found {method} {path}"
+        }
+    }
+
+    // The events one request raises, in order.
+    fn events_of(path: String) -> Result<Vec<String>, errors::Error> {
+        let seen: MutexCell<Vec<String>> = MutexCell::new(#[])
+        let mut s = Site {
+            settings: Settings {}
+            urls: compile_all(#[get("ok", ok, name: "ok-page"), get("fail", failing)])?
+            templates: templates::new(#[], false)
+            pool: None
+            static_prefix: "/static/"
+        }
+        s.observers = #[|e| {
+            let _ = seen.update(|mut v| {
+                v.push(describe(e))
+                v
+            })
+        }]
+        let _ = crate::dispatch(s, http::Request { method: "GET", path, query: "", headers: #[], body: "" })
+        Ok(seen.get())
+    }
+
+    #[test]
+    fn an_observer_sees_matched_then_answered() -> Result<(), errors::Error> {
+        assert_eq(events_of("/ok")?, #["matched ok-page GET /ok", "answered ok-page 200 true"])
+        Ok(())
+    }
+
+    #[test]
+    fn a_failing_view_is_failed_then_answered_with_its_status() -> Result<(), errors::Error> {
+        assert_eq(events_of("/fail")?, #["matched fail GET /fail", "failed fail nope", "answered fail 400 true"])
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_path_is_not_found_then_answered() -> Result<(), errors::Error> {
+        assert_eq(events_of("/nothing")?, #["not found GET /nothing", "answered  404 true"])
+        Ok(())
+    }
+
+    #[test]
+    fn a_route_policy_reaches_only_its_route() -> Result<(), errors::Error> {
+        let _, a = fetch("GET", "/a", #[])?
+        assert_eq(header(a, "cache-control"), Some("no-store"))
+        let _, b = fetch("GET", "/b", #[])?
+        assert(header(b, "cache-control").is_none(), f"{b}")
+        Ok(())
+    }
+
+    #[test]
+    fn an_error_page_carries_no_route_policy() -> Result<(), errors::Error> {
+        let status, headers = fetch("POST", "/a", #[])?
+        assert_eq(status, 405)
+        assert(header(headers, "cache-control").is_none(), f"{headers}")
+        Ok(())
+    }
+
+    #[test]
+    fn a_cors_preflight_is_answered_from_the_route_policy() -> Result<(), errors::Error> {
+        let status, headers = fetch("OPTIONS", "/c", #[("Origin", "https://app.example"), ("Access-Control-Request-Method", "POST")])?
+        assert(status >= 200 && status < 300, f"{status}")
+        assert(header(headers, "access-control-allow-origin").is_some(), f"{headers}")
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_policy_applies_unless_the_route_sets_its_own() -> Result<(), errors::Error> {
+        let _, x = fetch("GET", "/g/x", #[])?
+        assert_eq(header(x, "cache-control"), Some("no-store"))
+        let _, y = fetch("GET", "/g/y", #[])?
+        assert(header(y, "cache-control").is_some_and(|v| v.contains("60")), f"{y}")
+        Ok(())
+    }
+
+    #[test]
+    fn a_request_passes_through_only_the_middleware_listed() -> Result<(), errors::Error> {
+        let bare = page_headers(#[])?
+        assert(!bare.contains("x-request-id"), f"{bare}")
+        assert(!bare.contains("x-content-type-options"), f"{bare}")
+        let wrapped = page_headers(#["request_id", "security_headers"])?
+        assert(wrapped.contains("x-request-id"), f"{wrapped}")
+        assert(wrapped.contains("x-content-type-options"), f"{wrapped}")
+        Ok(())
+    }
+
+    #[test]
+    fn every_listed_middleware_wraps_a_handler() -> Result<(), errors::Error> {
+        for name in crate::settings::MIDDLEWARE {
+            assert(crate::wrap(Handler { site: Frozen::new(site()?), static_dirs: #[] }, name).is_ok(), name)
+        }
+        assert(crate::wrap(Handler { site: Frozen::new(site()?), static_dirs: #[] }, "gzip").is_err())
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_listed_twice_wraps_twice() -> Result<(), errors::Error> {
+        let headers = page_headers(#["etag", "etag"])?
+        assert(headers.contains("etag"), f"{headers}")
+        Ok(())
+    }
+
+    fn exchange(ws: websocket::Conn, text: String) -> Result<String, errors::Error> {
+        websocket::send_text(ws, text).map_err(|e| errors::new(f"send: {e}"))?
+        websocket::recv(ws).map_err(|e| errors::new(f"recv: {e}"))
+    }
+
+    #[test]
+    fn a_socket_and_a_page_share_a_path_and_a_listener() -> Result<(), errors::Error> {
+        let server = http::Server::new()
+        server.listen("127.0.0.1:0")?
+        let base = server.addr()
+        let mut outcome: Result<(), errors::Error> = Ok(())
+        cohort {
+            let serving = spawn(|| serve_site(server))
+            outcome = client(base)
+            server.shutdown(1000)
+            let _ = serving.join()
+        }?
+        outcome
+    }
+
+    fn client(base: String) -> Result<(), errors::Error> {
+        let ws = websocket::connect(f"ws://{base}/live/lobby").map_err(|e| errors::new(f"connect: {e}"))?
+        assert_eq(exchange(ws, "hi")?, "lobby: hi")
+        let page = http::get(f"http://{base}/live/lobby", #[])?
+        assert_eq(page.status, 200)
+        assert_eq(page.body, "page lobby")
+        assert_eq(exchange(ws, "again")?, "lobby: again")
+        let plain = http::get(f"http://{base}/only", #[])?
+        assert_eq(plain.status, 426)
+        assert(plain.headers.iter().any(|(k, v)| k.to_lowercase() == "upgrade" && v == "websocket"))
+        let _ = websocket::close(ws)
+        Ok(())
+    }
+}
