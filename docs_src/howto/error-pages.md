@@ -24,11 +24,11 @@ writes `templates/errors/404.html` and `templates/errors/500.html`.
 
 An error page gets:
 
-| Value | Holds |
+| Value | Contains |
 |---|---|
 | `.status` | The status, such as `403` |
 | `.message` | What went wrong. For a 500 it is `internal server error` unless the site is in debug mode |
-| `.path` | The path that was asked for |
+| `.path` | The requested path |
 | `.static` | The static files' prefix |
 
 An error page has no session, so it gets no `.user` or `.csrf_token`.
@@ -52,7 +52,7 @@ template in debug mode too.
 | `Err(HttpError::not_found())`, or no route matches | 404 |
 | A route matches the path under another method | 405 |
 | `Err(HttpError::forbidden())`, a missing permission, a failed CSRF check | 403 |
-| `Err(HttpError::bad_request(..))`, typed input that does not fit | 400 |
+| `Err(HttpError::bad_request(..))`, typed input that doesn't match | 400 |
 | Any other error, or a panic | 500 |
 
 A template that fails to render is logged, and the error is sent as plain

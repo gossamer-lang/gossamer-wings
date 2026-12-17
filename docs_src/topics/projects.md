@@ -1,6 +1,6 @@
 ---
 title: Projects and apps - Gossamer Wings
-description: How a Gossamer Wings site is made of a project and apps, what an App holds, the wings command and the commands an app adds.
+description: How a Gossamer Wings site is made of a project and apps, what an App contains, the wings command and the commands an app adds.
 ---
 
 # Projects and Apps
@@ -44,7 +44,7 @@ error. Observers can be passed beside the apps
 
 An app is a value of `wings::App`:
 
-| Field | What it holds |
+| Field | Purpose |
 |---|---|
 | `name` | The app's name, used in messages |
 | `urls` | Its routes ([URLs and routing](urls.md)) |
@@ -56,8 +56,8 @@ An app is a value of `wings::App`:
 | `default_templates` | Templates it ships as text, used until the project writes one of the same name |
 | `commands` | Commands it adds to `wings` |
 
-Every field but `name` is optional. An app that takes settings is a function
-of them:
+Every field but `name` is optional. An app that needs settings takes them as
+arguments:
 
 ```gossamer
 pub fn app(settings: Settings) -> Result<wings::App, errors::Error> {
@@ -95,23 +95,24 @@ The `wings` command creates projects and runs a project's program:
 | `wings run` | Builds the project and serves the site |
 | `wings migrate` | Applies the migrations that have not run |
 | `wings routes` | Lists the URL table |
-| `wings check` | Loads the settings, routes, database and templates, and reports what does not fit |
-| `wings createsuperuser` | Creates a user who holds every permission |
+| `wings check` | Loads the settings, routes, database and templates, and reports any problems |
+| `wings createsuperuser` | Creates a user with every permission |
 | `wings clearcache` | Empties the cache |
 | `wings agent-key USER [NAME]` | Issues an API key for agents to reach the site as `USER` |
 | `wings build [--target TRIPLE] [--features LIST]` | Builds the site for a server, in `dist/` |
 | `wings mcp` | Serves the development tools to a coding agent over stdio |
-| `wings help` | Lists the commands, those the project's apps add included |
+| `wings help` | Lists the commands, including those the project's apps add |
 | `wings NAME [ARGS]` | Runs a command one of the project's apps adds |
 
 `run`, `migrate`, `routes`, `check`, `createsuperuser`, `clearcache` and
 `agent-key` build and run the project's program (`gos run . migrate`),
-because only it knows the apps. The built program accepts the same commands:
+because only the program knows its apps. The built program accepts the same
+commands:
 `./mysite migrate`. [Commands](../reference/commands.md) has each one's
 options.
 
-`wings` finds the Gossamer toolchain on the `PATH`, or at the path `GOS`
-names.
+`wings` finds the Gossamer toolchain on the `PATH`, or at the path set in
+`GOS`.
 
 ## An App's Commands
 
@@ -147,8 +148,8 @@ GOSWINGS_SERVER_ADDR=0.0.0.0:8080 GOSWINGS_SECRET_KEY=... ./mysite run
 
 A list is written with commas: `GOSWINGS_TEMPLATES_DIRS="templates, shared"`.
 
-An app reads a section of `settings.toml` into a struct, whose fields keep their defaults
-where the file leaves them out:
+An app can read a section of `settings.toml` into a struct. Fields the file
+leaves out keep their defaults:
 
 ```gossamer
 struct BlogSettings {

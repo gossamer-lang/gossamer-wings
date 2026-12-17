@@ -18,14 +18,14 @@ Secrets are masked: the secret key, passwords, tokens, cookies and
 `Authorization` headers. A browser gets HTML; `curl` and other clients get
 plain text.
 
-A view that **panics** gets the same page, with the panic's message and the
-call stack where it was raised. The panic is printed to the console too.
+A view that **panics** shows the same page, with the panic's message and the
+call stack where it happened. The panic is also printed to the console.
 
 A **404** lists the routes the path was tried against, so a typo in a pattern
-shows at once.
+is easy to spot.
 
-A live site, with `debug = false`, never shows these: its error pages show the
-status, and render `errors/<status>.html` when the site has one.
+A live site, with `debug = false`, never shows these. Its error pages show
+only the status, using `errors/<status>.html` when the site has one.
 
 ## Checking the Site
 
@@ -33,10 +33,9 @@ status, and render `errors/<status>.html` when the site has one.
 wings check
 ```
 
-builds the site without serving it: the settings, the routes, the database and
-every template must load. It reports what fails, such as a template with a
-syntax error, two routes with one name, or a middleware name that does not
-exist.
+builds the site without serving it, loading the settings, routes, database
+and every template. It reports what fails, such as a template with a syntax
+error, two routes with the same name, or an unknown middleware name.
 
 ```sh
 wings routes
@@ -46,9 +45,9 @@ lists the URL table in the order routes match.
 
 ## Logs
 
-`events::log()` among the program's observers writes one record per request
-and per failure ([Observers](observers.md)). `[server] middleware = ["logger"]`
-writes one line per response.
+Adding `events::log()` to the program's observers writes one record per
+request and per failure ([Observers](observers.md)).
+`[server] middleware = ["logger"]` writes one line per response.
 
 ## Development Tools
 
@@ -61,7 +60,7 @@ the development database. [Agents](../agents.md) lists them.
 
 | Symptom | Cause |
 |---|---|
-| A 400 that names a field | The request does not fit the route's [typed input](urls.md#typed-input) |
+| A 400 that names a field | The request doesn't match the route's [typed input](urls.md#typed-input) |
 | A 403 on a form | The CSRF token is missing: the form needs the hidden `.csrf_field` input, and the page's route needs `csrf` |
 | A template error that names a field | The template reads a field the view's data does not have |
 | A 405 | A route matches the path under another method |

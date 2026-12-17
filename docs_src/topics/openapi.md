@@ -30,9 +30,9 @@ from the code:
 - its [typed input](urls.md#typed-input): for `GET` and `DELETE` the fields
   are query parameters, for other methods a JSON or form body, with the JSON
   Schema of the struct; fields with defaults and `Option`s are optional;
-- whether it needs a signed-in user, as the session cookie it reads.
+- whether it needs a signed-in user, described as the session cookie it reads.
 
-Socket and agent routes are left out: neither is reached over HTTP.
+Socket and agent routes are left out, since neither is a plain HTTP route.
 
 ```gossamer
 urls::post_with::<NewPost>("api/posts", create, name: "post-create", about: "Writes a post", policy: login_required(permission: "blog.write"))

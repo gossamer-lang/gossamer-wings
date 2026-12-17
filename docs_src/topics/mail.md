@@ -11,10 +11,10 @@ use {web::mail, wings}
 wings::mail::send(ctx, mail::Message { to: #[user.email], subject: "Welcome", text: body })?
 ```
 
-A message names `to`, `subject` and `text`, and may add `cc`, `bcc`,
-`reply_to`, and `html`, an HTML version sent beside the text. `from` defaults
-to `[mail] from`. A line break in a header is refused, so a value a visitor
-typed cannot add a header.
+A message has `to`, `subject` and `text`, and may add `cc`, `bcc`, `reply_to`,
+and `html`, an HTML version sent alongside the text. `from` defaults to
+`[mail] from`. A line break in a header is refused, so text a visitor typed
+can't inject a header.
 
 ## Where Mail Goes
 
@@ -35,12 +35,12 @@ username = "site"
 from = "Site <site@example.com>"
 ```
 
-Give the password in `GOSWINGS_MAIL_PASSWORD`, not in the file.
+Set the password in `GOSWINGS_MAIL_PASSWORD`, not in the file.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `[mail] backend` | `"console"` | Where mail goes |
-| `[mail] from` | `"webmaster@localhost"` | The sender when a message names none |
+| `[mail] from` | `"webmaster@localhost"` | The sender when a message sets none |
 | `[mail] dir` | `"mail"` | The folder of the `files` backend |
 | `[mail] host`, `port` | `""`, `587` | The SMTP server |
 | `[mail] username`, `password` | `""`, `""` | Its credentials |
@@ -50,7 +50,7 @@ Credentials are never sent without TLS.
 
 ## Links in Mail
 
-A link in a mail needs the site's address: build it with
+A link in a mail needs the site's full address. Build it with
 `views::absolute(ctx, r, ctx.reverse(..)?)`, and set `[server] base_url` so it
 uses the public address, not the one a request came in on.
 

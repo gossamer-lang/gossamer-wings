@@ -12,8 +12,8 @@ This page shows the main parts of a site in a few lines each. The
 
 ## Declare Your Tables
 
-A table is declared in a migration, written once and run on terndb (the
-embedded database) or PostgreSQL alike:
+Tables are declared in migrations. The same migration runs on terndb (the
+embedded database) and on PostgreSQL:
 
 ```gossamer
 Migration {
@@ -34,8 +34,8 @@ Migration {
 
 ## Query It
 
-A row decodes into a struct, each field reading the column with its name.
-Queries are built as values, so user input is never pasted into SQL text:
+Rows decode into structs, matching fields to columns by name. Queries are
+built from values, so user input never ends up pasted into SQL:
 
 ```gossamer
 #[derive(Default)]
@@ -66,8 +66,8 @@ pub fn urls() -> Vec<urls::Route> {
 ```
 
 `get_with::<PostId>` fills a `PostId` struct from the request before the view
-runs. A request whose `{id}` is not a number gets a 400 naming the field, and
-the view never sees it.
+runs. If `{id}` is not a number, the request gets a 400 that names the field,
+and the view is never called.
 
 ## Write Views
 
@@ -84,8 +84,8 @@ fn detail(r: http::Request, input: PostId, ctx: Ctx) -> Result<http::Response, H
 
 ## Design Templates
 
-Templates use Go template syntax, escape each value for the place it appears
-in, and can extend a base page:
+Templates use Go template syntax, escape values for where they appear, and can
+extend a base page:
 
 ```html
 {{/* extends "base.html" */}}
@@ -100,18 +100,18 @@ in, and can extend a base page:
 
 ## Get an Admin Site
 
-Add the admin to your apps and staff can view and edit every table in a
-browser, with search, filters, actions, history and permissions:
+Add the admin app and staff can browse and edit every table, with search,
+filters, actions, history and permissions:
 
 ```gossamer
 wings::main(#[pages::app(), auth::app(), blog::app(), admin::app()])
 ```
 
-## And the Rest
+## Also Included
 
-Users and permissions, sessions, CSRF protection, forms with validation,
-mail, uploads, a cache, languages, time zones, pagination, feeds and
+Wings also has users and permissions, sessions, CSRF protection, forms with
+validation, mail, uploads, a cache, translations, time zones, pagination, feeds,
 sitemaps, OpenAPI documents, WebSockets, a test client, and tools for coding
-agents all come with Wings. The site builds into one native program.
+agents. A site builds into one native program.
 
 [Start the tutorial](tutorial/index.md){ .md-button .md-button--primary }

@@ -41,12 +41,12 @@ An app puts its templates under a folder named after it
 clash.
 
 With `debug = true` templates are read again at each render, so a change shows
-on the next request. Otherwise each is read once and kept.
+on the next request. Otherwise each is read once and cached.
 
 ## Extending a Base Page
 
-A page that extends another says so in a comment on its first line, then
-holds only `define` blocks:
+A page that extends another names its base in a comment on the first line,
+and then contains only `define` blocks:
 
 ```html
 {{/* extends "base.html" */}}
@@ -112,7 +112,7 @@ Functions:
 
 `render` adds values beside the view's data:
 
-| Value | On | Holds |
+| Value | On | Contains |
 |---|---|---|
 | `.static` | Every page | The prefix static files are served under, such as `/static/3f9a12c4e5b6/` |
 | `.csrf_token`, `.csrf_field` | A route with `csrf` | The token, and the form field it goes in |
@@ -132,10 +132,10 @@ text, so a typo in a template fails loudly in development. A field set to
 
 Everything a template writes is escaped for where it appears. A title with `<`
 in it shows as text; a URL in an `href` is escaped as a URL; a value inside
-`<script>` is written as a JavaScript value. To place HTML the site made or
-cleaned, such as rendered Markdown, use `render_html` ([Views](views.md)).
+`<script>` is written as a JavaScript value. To insert HTML the site generated
+or sanitized, such as rendered Markdown, use `render_html` ([Views](views.md)).
 
 ## Checking Templates
 
-`wings check` loads every template the apps' folders hold, and reports one
-that does not parse, naming its line and column.
+`wings check` loads every template in the apps' folders and reports any that
+fail to parse, with the line and column.

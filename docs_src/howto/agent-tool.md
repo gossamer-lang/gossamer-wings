@@ -19,7 +19,7 @@ pub struct Found {
     titles: Vec<String>
 }
 
-/// The published posts whose title holds a word.
+/// The published posts whose title contains a word.
 pub fn search(input: Search, ctx: Ctx) -> Result<Found, HttpError> {
     let mut db = ctx.db()?
     let posts = sqlx::all::<Post>(&mut db, query::select("blog_posts").filter("title", Op::ILike, query::contains_pattern(input.word)))?
@@ -27,8 +27,9 @@ pub fn search(input: Search, ctx: Ctx) -> Result<Found, HttpError> {
 }
 ```
 
-Input that does not decode into `Search` is refused before the function runs,
-naming the field. The tool reads the calling user from `ctx.user()`.
+Input that doesn't decode into `Search` is refused before the function runs,
+with an error naming the field. The tool reads the calling user from
+`ctx.user()`.
 
 ## 2. List It in the App
 
@@ -39,7 +40,7 @@ pub fn app() -> wings::App {
     wings::App {
         name: "blog"
         urls: views::urls()
-        tools: #[agents::tool::<views::Search, views::Found>("search-posts", "Published posts whose title holds a word", views::search)]
+        tools: #[agents::tool::<views::Search, views::Found>("search-posts", "Published posts whose title contains a word", views::search)]
     }
 }
 ```
@@ -53,8 +54,8 @@ A view the site already has can be a tool too, with `urls::agent`
 
 ## 3. Try It in Development
 
-`wings mcp` lists the site's tools beside its development tools, so a coding
-agent working on the site can call `search-posts` while it builds it.
+`wings mcp` lists the site's tools next to the development tools, so a coding
+agent working on the site can call `search-posts` while it builds the site.
 
 ## 4. Turn On the Endpoint
 
@@ -76,5 +77,5 @@ The key is printed once. The agent sends it as `Authorization: Bearer <key>`,
 and calls as that user, up to `[agents] calls_per_minute` (60) a minute. Past
 that it gets a 429. `auth::revoke_api_key` ends a key.
 
-The development tools are never served here: only the site's tools and agent
-routes.
+This endpoint serves only the site's tools and agent routes, never the
+development tools.

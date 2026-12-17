@@ -60,7 +60,7 @@ fn a_draft_is_not_found() -> Result<(), errors::Error> {
 A test is a function marked `#[test]`. One that returns a `Result` can use
 `?`, and fails with the error it returns. `assert_eq(a, b)` fails when the two
 differ, and `assert(condition, message)` shows the message when the condition
-is false: here, the page that came back.
+is false. Here the message is the page that came back.
 
 ## Testing the Form
 
@@ -107,8 +107,8 @@ fn deleting_a_post_deletes_its_comments() -> Result<(), errors::Error> {
 }
 ```
 
-- The `GET` of the post page before each `POST` is what a browser does: it
-  gives the client the CSRF cookie the form's token is checked against.
+- Each `POST` follows a `GET` of the post page, as in a browser. The `GET`
+  sets the CSRF cookie that the form's token is checked against.
 - The comment test also checks escaping: the `<b>` a visitor typed comes back
   as text.
 - The last test checks the `Cascade` the comments migration declared.
@@ -142,7 +142,7 @@ dropped afterwards:
 WINGS_TEST_POSTGRES_URL="host=/var/run/postgresql dbname=mysite_test" gos test --features postgres
 ```
 
-[Testing](../topics/testing.md) covers the rest of the client: JSON requests,
+[Testing](../topics/testing.md) covers more of the client: JSON requests,
 file uploads, headers, sent mail and cookies.
 
 [Part 6](part6.md) styles the blog.

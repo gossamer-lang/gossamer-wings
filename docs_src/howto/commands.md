@@ -22,7 +22,7 @@ use {
     wings::settings::Settings
 }
 
-/// Prints how many posts and comments the blog holds, or one post's comments with `--post ID`.
+/// Prints how many posts and comments the blog has, or one post's comments with `--post ID`.
 pub fn stats(settings: Settings, args: Vec<String>) -> Result<(), errors::Error> {
     let mut db = wings::db::open(settings)?
     match args {
@@ -77,7 +77,6 @@ On a server, the built program runs it the same way:
 
 ## Names
 
-A name is lowercase letters, digits, `-` and `_`. It may not be one of the
-built-in commands (`run`, `migrate`, `check` and the rest), and two apps may
-not add the same name. Start it with the app's name to keep it apart from
-another app's.
+A name is lowercase letters, digits, `-` and `_`. It can't be the name of a
+built-in command such as `run`, `migrate` or `check`, and two apps can't add
+the same name. Start it with the app's name to avoid clashes.

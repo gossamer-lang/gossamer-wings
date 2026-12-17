@@ -59,10 +59,10 @@ under. Look at a page's source and you will see something like:
 <link rel="stylesheet" href="/static/43e12afff9f7/blog/blog.css">
 ```
 
-The middle part is a hash of every static file's content. When any file
-changes, the hash changes, so the URL does too. Wings therefore tells
-browsers to keep static files for good: a browser never shows an old
-stylesheet, and never asks again for one it has.
+The middle part is a hash of the static files' content. When any file
+changes, the hash and the URL change with it. That lets Wings tell browsers
+to cache static files forever: a browser never shows an old stylesheet, and
+never downloads one it already has.
 
 In a view, `ctx.static_url("blog/blog.css")` returns the same URL.
 
@@ -70,7 +70,7 @@ In a view, `ctx.static_url("blog/blog.css")` returns the same URL.
 
 Wings looks in each app's `static` folder, in the order `src/main.gos` lists
 the apps, then in the folders `[static] dirs` lists, `static` by default. The
-first folder that holds a path wins. `[static] url` sets the prefix, `/static/`
+first folder that has the file wins. `[static] url` sets the prefix, `/static/`
 by default.
 
 [Part 7](part7.md) shapes the admin around the blog.

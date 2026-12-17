@@ -22,7 +22,7 @@ struct's field names. Wings adds values beside them.
 | Each `extra` pair | `render_with`, `render_html` | The value under its name |
 | Each `html` pair | `render_html` | HTML inserted unchanged |
 
-A field that holds `None` renders empty. A field the data does not hold is an
+A field set to `None` renders empty. A field missing from the data is an
 error naming its path.
 
 ## A Page in the Visitor's Language

@@ -64,8 +64,8 @@ urls::agent("blog/{id}", post_detail_any, name: "read-post", about: "Read one po
 `input: Some(agents::schema::<Body>())` describes a JSON body the tool takes.
 
 An app can also offer a typed tool with no route behind it. The input is
-decoded into `In` before `run` is called, and input that does not fit is
-refused, naming the field:
+decoded into `In` before `run` is called, and input of the wrong shape is
+refused with an error that names the field:
 
 ```gossamer
 pub struct Search {

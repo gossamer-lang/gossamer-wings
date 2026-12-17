@@ -5,8 +5,8 @@ description: Build a Gossamer Wings site for a server, configure it from the env
 
 # Deployment
 
-A Wings site is one native program and the folders it reads. Nothing else
-needs installing on the server: no runtime and no interpreter.
+A Wings site is one native program plus the folders it reads. Nothing else
+needs to be installed on the server: no runtime and no interpreter.
 
 ## Building
 
@@ -16,8 +16,8 @@ wings build
 
 writes `dist/NAME-VERSION`, from `project.toml`:
 
-- the program, built with `--release`, for the database `[database] driver`
-  names;
+- the program, built with `--release` for the database set in
+  `[database] driver`;
 - the templates, static files, and the folders each app lists in
   `App { folders: .. }`;
 - `settings.toml`, with `debug` turned off and the secret key removed. Every
@@ -28,8 +28,9 @@ wings build --target x86_64-unknown-linux-musl   # for another platform
 wings build --features search                     # turn on the project's features
 ```
 
-A folder outside the project cannot be packed, and is an error. `wings build`
-refuses to write over a folder that exists: raise the version, or remove it.
+A folder outside the project can't be packed and is reported as an error.
+`wings build` won't overwrite an existing folder: raise the version, or
+remove the folder.
 
 ## Configuring
 
@@ -44,7 +45,7 @@ export GOSWINGS_MAIL_PASSWORD="..."
 export GOSWINGS_SERVER_BASE_URL=https://example.com
 ```
 
-`openssl rand -hex 32` makes a good secret key. Keep it the same across
+`openssl rand -hex 32` generates a good secret key. Keep it the same across
 restarts and across every server of the site.
 
 ## Running
@@ -89,26 +90,25 @@ Cookies go over HTTPS only on a live site, so one of the two is needed.
 ## One Server or Several
 
 terndb stores its data in a folder that only one process can open for
-writing. A site
-on one server runs one process, which serves every request.
+writing, so a site on one server runs one process that serves every request.
 
-To run several servers, use PostgreSQL, and keep anything a request may need
-from any server in the database:
+To run several servers, use PostgreSQL, and store anything a request might
+need on any server in the database:
 
 - `[sessions] store = "database"`, or the default signed-cookie sessions,
   which need no storage at all;
-- `[media] store = "database"`, or a `media::Storage` you write, for uploads;
+- `[media] store = "database"`, or a custom `media::Storage`, for uploads;
 - the same `[secret] key` on every server.
 
-Failed sign-in counts are already stored in the database, so every server
-shares them. Each server has a separate cache folder.
+Failed sign-in counts are already stored in the database, so they apply
+across servers. Each server has a separate cache folder.
 
 ## Containers
 
 The program needs nothing but the folder. A container image can start from
 `scratch` or `distroless` with the built folder copied in. Zone names come from
-the host's zone database: with none in the image, set `tzdata = "all"` under
-`[project]` in `project.toml`, or name only `UTC` ([Time zones](timezones.md)).
+the host's zone database. If the image has none, set `tzdata = "all"` under
+`[project]` in `project.toml`, or use only `UTC` ([Time zones](timezones.md)).
 
 ## Going Live
 

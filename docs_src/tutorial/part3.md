@@ -54,8 +54,8 @@ has the details.
 
 ## Rows as Structs
 
-A row decodes into a struct that derives `Default`, each field taking the
-column of its name. Columns the struct doesn't name are left out. A column
+A row decodes into a struct that derives `Default`. Each field reads the
+column with the same name, and columns without a field are ignored. A column
 that may be NULL is an `Option`:
 
 ```gossamer
@@ -87,10 +87,9 @@ fn shown(ctx: Ctx, r: http::Request, stored: String) -> Result<String, errors::E
 }
 ```
 
-`published()` is a query, built value by value. It selects the posts whose
-publication time has come. A draft's `published` is NULL, and a comparison
-with NULL never holds, so drafts are left out. Each view can narrow it
-further. `timezone::show` writes a time in the site's zone, `[time] zone` in
+`published()` returns a query that selects the posts whose publication time
+has passed. A draft's `published` is NULL, and a comparison with NULL is never
+true, so drafts are left out. Each view can narrow the query further. `timezone::show` writes a time in the site's zone, `[time] zone` in
 `settings.toml`, or in a zone the visitor chose.
 
 ## The Index
@@ -156,8 +155,8 @@ fn detail(r: http::Request, input: PostId, ctx: Ctx) -> Result<http::Response, H
 }
 ```
 
-`sqlx::optional` returns the one row a query selects, or `None`. A draft, or an
-id with no post, becomes a 404.
+`sqlx::optional` returns the row a query selects, or `None` if there is none.
+A draft, or an id with no post, becomes a 404.
 
 ## Templates
 
@@ -216,6 +215,7 @@ address by its id, and you get a 404.
 
 In development mode a 404 shows the routes the path was tried against. With
 `debug = false`, Wings renders `templates/errors/404.html`, which `wings new`
-wrote. Write `errors/500.html`, `errors/403.html` and so on the same way.
+wrote. Other error pages, such as `errors/500.html` and `errors/403.html`,
+work the same way.
 
 [Part 4](part4.md) lets visitors comment.

@@ -5,8 +5,8 @@ description: What Gossamer Wings does to keep a site safe - escaping, bound quer
 
 # Security
 
-Wings makes the safe way the default. This page lists what it does, and what
-a site still decides.
+Wings makes the safe way the default. This page lists what Wings does for you,
+and what each site still has to decide.
 
 ## Cross-Site Scripting
 
@@ -66,7 +66,8 @@ with a browser's cookies.
 - Passwords are hashed with Argon2id. A sign-in for a name that does not exist
   takes as long as one that does.
 - Failed sign-ins are throttled per address and name, per address, and per
-  name, in the database every server shares ([Users](auth.md#throttling)).
+  name, with the counts kept in the database so every server sees them
+  ([Users](auth.md#throttling)).
 - A password change ends every session that began before it.
 - Reset links and sign-in codes are stored as digests, work once, and expire.
 - `[auth] password_min_len` sets the shortest password (ten characters).
@@ -85,7 +86,7 @@ A route policy adds what a route needs ([URLs](urls.md#route-policies)):
 |---|---|
 | `security_headers: Some(SecurityHeaders::strict())` | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, a content security policy, COOP and `Permissions-Policy` |
 | `hsts: Some(HstsConfig::safe_default())` | `Strict-Transport-Security` for a year |
-| `rate_limit: Some(RateLimit::per_ip(60, 1))` | A budget per client address; past it a 429 with `Retry-After` |
+| `rate_limit: Some(RateLimit::per_ip(60, 1))` | A request budget per client address; over it, a 429 with `Retry-After` |
 | `max_body_bytes: Some(65_536)` | A 413 for a larger body |
 | `cors: Some(CorsConfig::new(..))` | Which other origins may call the route from a browser |
 
@@ -95,9 +96,9 @@ For the whole site, list middleware in `[server] middleware`:
 
 ## Uploads
 
-Uploaded files are typed by their bytes, never by what the upload claims, and
-only images, audio, video and PDF files are taken, each kind within its size
-limit ([Uploads](media.md)).
+An upload's type is detected from its bytes, never taken from what the upload
+claims. Only images, audio, video and PDF files are accepted, each within its
+size limit ([Uploads](media.md)).
 
 ## The Admin and Development Tools
 
@@ -114,5 +115,6 @@ limit ([Uploads](media.md)).
   live site.
 - Decide which routes need a user, a permission, a CSRF check or a rate
   limit.
-- Check that a user may act on the row they name, beyond holding a
-  permission. A user who may edit posts may not edit every post.
+- Check that a user may act on the specific row, not just that they have the
+  permission. A user who may edit posts should not always be able to edit
+  every post.

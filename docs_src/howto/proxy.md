@@ -6,8 +6,8 @@ description: Run a Gossamer Wings site behind nginx, Caddy or another reverse pr
 # Run Behind a Proxy
 
 A reverse proxy in front of the site can serve HTTPS, several sites on one
-address, and static files. The site then sees every request come from the
-proxy, so it needs to be told which proxy to believe.
+address, and static files. The site then sees every request coming from the
+proxy, so it needs to know which proxies to trust.
 
 ## 1. Listen Locally
 
@@ -18,7 +18,7 @@ trusted_proxies = ["127.0.0.1"]
 base_url = "https://example.com"
 ```
 
-`trusted_proxies` lists the proxies whose forwarded headers are believed:
+`trusted_proxies` lists the proxies whose forwarded headers are trusted:
 addresses, or ranges such as `"10.0.0.0/8"`. From them, Wings reads:
 
 | Header | For |
@@ -27,8 +27,8 @@ addresses, or ranges such as `"10.0.0.0/8"`. From them, Wings reads:
 | `X-Forwarded-Proto` | Whether the client used HTTPS |
 | `X-Forwarded-Host` | The host the client asked for, for absolute URLs |
 
-A request from anywhere else has those headers ignored, so a client cannot
-claim another address by sending them.
+On requests from anywhere else these headers are ignored, so a client can't
+fake its address by sending them.
 
 ## 2. Configure the Proxy
 
@@ -60,8 +60,8 @@ example.com {
 
 ## WebSockets
 
-A proxy passes WebSocket upgrades only when told to. In nginx, add to the
-`location`:
+A proxy only passes WebSocket upgrades when configured to. In nginx, add to
+the `location`:
 
 ```nginx
 proxy_http_version 1.1;
@@ -71,5 +71,5 @@ proxy_set_header Connection "upgrade";
 
 ## Uploads
 
-A proxy limits request bodies too: raise nginx's `client_max_body_size` to match
-`[server] max_body_bytes` when the site takes large uploads.
+A proxy also limits request bodies: raise nginx's `client_max_body_size` to
+match `[server] max_body_bytes` when the site accepts large uploads.

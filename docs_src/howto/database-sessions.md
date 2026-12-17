@@ -5,9 +5,9 @@ description: Move Gossamer Wings sessions from signed cookies into a database ta
 
 # Keep Sessions in the Database
 
-By default a session lives in a signed cookie: the server stores nothing, and
-cannot end a session before it expires. Storing sessions in a table lets the
-server end them, and keeps cookies small.
+By default a session is stored in a signed cookie: the server stores nothing,
+and can't end a session before it expires. Storing sessions in a table lets
+the server end them, and keeps cookies small.
 
 ## 1. List the Sessions App
 
@@ -34,8 +34,8 @@ wings migrate
 wings: applied sessions.0001_initial
 ```
 
-The cookie now holds only a session's id. Sessions started before the change
-end, since their cookies contained the data itself.
+The cookie now contains only a session's id. Sessions started before the
+change end, since their cookies contained the data itself.
 
 ## Ending Sessions
 
@@ -43,8 +43,8 @@ end, since their cookies contained the data itself.
 sessions::end_for_user(ctx.site, &mut db, user_id)?
 ```
 
-ends every session a user holds, as a password change does by itself. Signing
-out ends the current one.
+ends all of a user's sessions, as a password change does. Signing out ends
+the current one.
 
 ## Expired Sessions
 

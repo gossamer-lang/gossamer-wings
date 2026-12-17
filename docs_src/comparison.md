@@ -5,8 +5,8 @@ description: What Gossamer Wings includes, next to Django, Axum, FastHTTP, and F
 
 # Compared
 
-What each framework includes without writing it yourself. The rows are the
-features of a full-stack framework, ORM aside.
+What each framework gives you without writing it yourself. The rows are the
+usual features of a full-stack framework, leaving out the ORM.
 
 **Key:** **Yes** = built in. **Partial** = some of it is there. **Add-on** = a separate package from the same project or a third party. **No** = not there.
 
@@ -50,8 +50,7 @@ features of a full-stack framework, ORM aside.
 | Background tasks | No | No | No | No | Yes |
 | Automatic OpenAPI docs | No | Yes | Add-on (utoipa) | No | Yes |
 
-Beyond these, Wings builds a site into one native binary and packs it for a
-server (`wings build`), stores data in an embedded database unless
-`settings.toml` selects PostgreSQL, sets new projects up for coding agents with
-two MCP servers, offers views as MCP tools, and gives users API keys for
-agents.
+Wings also builds a site into one native binary packaged for a server
+(`wings build`), stores data in an embedded database unless `settings.toml`
+picks PostgreSQL, sets up new projects for coding agents with two MCP servers,
+can expose views as MCP tools, and gives users API keys for agents.

@@ -27,9 +27,9 @@ header whatever its case, `""` when absent.
 
 ## The Context
 
-`Ctx` holds what the view needs from the site:
+`Ctx` gives the view what it needs from the site:
 
-| Method | Answers |
+| Method | Returns |
 |---|---|
 | `ctx.param(name)` | A path capture, as an `Option<String>` |
 | `ctx.param_int(name)` | A path capture read as an integer; `None` when it is missing or not one |
@@ -43,8 +43,8 @@ header whatever its case, `""` when absent.
 
 `ctx.site` is the site itself: settings, routes, templates, the database pool
 and the mailer. It is built once at startup and shared, read-only, by every
-request. A connection from `ctx.db()` goes back to the pool when the last
-reference to it goes, usually when the view returns.
+request. A connection from `ctx.db()` returns to the pool when nothing refers
+to it anymore, usually when the view returns.
 
 ## Responses
 
@@ -52,7 +52,7 @@ reference to it goes, usually when the view returns.
 |---|---|
 | A rendered page | `render::<T>(ctx, template, data)` |
 | A page with extra values | `render_with::<T>(ctx, template, data, extra)` |
-| A page holding HTML the site made | `render_html::<T>(ctx, template, data, html)` |
+| A page with HTML the site generated | `render_html::<T>(ctx, template, data, html)` |
 | JSON | `views::json::<T>(status, value)` |
 | Plain text | `views::text(status, body)` |
 | HTML you built | `views::html_response(status, html)` |
@@ -82,7 +82,7 @@ twice. Before redirecting to a URL a visitor gave (`?next=`), check it with
 Mail, feeds and sitemaps need a URL with its scheme and host.
 `views::absolute(ctx, r, path)` makes one, from `[server] base_url` when it is
 set, or from the host the request was sent to. Behind a reverse proxy, list
-the proxy in `[server] trusted_proxies` so its forwarded headers are believed
+the proxy in `[server] trusted_proxies` so its forwarded headers are trusted
 ([Run behind a proxy](../howto/proxy.md)).
 
 ## Errors
@@ -110,5 +110,5 @@ The message of a 500 shows only in debug mode, so a failure's details never
 reach a visitor of a live site. The message of a status below 500, such as a
 400 saying what was wrong with the request, shows on both.
 
-A view that panics also gets a 500, and in debug mode with the
-debug page for the panic.
+A view that panics also returns a 500, and in debug mode shows the debug page
+for the panic.

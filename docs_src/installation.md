@@ -14,8 +14,8 @@ Wings has two parts:
   command that made the project.
 
 Both need the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer)
-(`gos`) 0.93.1 or newer on the `PATH`: `wings run` and the other project
-commands build the project's program with `gos`.
+(`gos`) 0.93.1 or newer on the `PATH`, because `wings run` and the other
+project commands build the project with `gos`.
 Set `GOS` to the path of a `gos` executable to use that toolchain instead of
 the first one on the `PATH`.
 
@@ -55,7 +55,7 @@ Each package has a `.sha256` file beside it on the releases page.
     sudo dnf install ./wings-*.x86_64.rpm
     ```
 
-    The AppImage runs as it is:
+    The AppImage runs without installing:
 
     ```sh
     chmod +x wings-*-x86_64.AppImage
@@ -102,12 +102,12 @@ Each package has a `.sha256` file beside it on the releases page.
 
 === "Windows"
 
-    Run `wings-VERSION-x86_64-setup.exe`. It installs for you alone or for
-    every user, and puts `wings` on the `PATH` unless you clear that box.
+    Run `wings-VERSION-x86_64-setup.exe`. It installs for the current user or
+    for all users, and adds `wings` to the `PATH` unless you untick that box.
     Uninstall it from **Settings > Apps**.
 
-    Or unzip `wings-VERSION-windows-x86_64.zip` and put the folder holding
-    `wings.exe` on your `PATH`.
+    Or unzip `wings-VERSION-windows-x86_64.zip` and add the folder containing
+    `wings.exe` to your `PATH`.
 
 Check the install:
 
@@ -138,10 +138,10 @@ wings new mysite --wings ../gossamer-wings
 
 ## PostgreSQL
 
-A site only opens a database if it stores data: when an app has a migration,
-or `settings.toml` has a `[database]` section. The default is
-terndb, an embedded database that needs nothing else installed.
-To use PostgreSQL, name it in `settings.toml`:
+A site only opens a database when it needs one: when an app has a migration,
+or `settings.toml` has a `[database]` section. The default is terndb, an
+embedded database with nothing to install. To use PostgreSQL, set it in
+`settings.toml`:
 
 ```toml
 [database]
@@ -149,8 +149,7 @@ driver = "postgres"
 url = "host=127.0.0.1 user=app dbname=mysite"
 ```
 
-That is all `wings run`, `wings migrate`, `wings build` and the other project
-commands need. The database driver is chosen at compile time, so queries call
-it directly: the `wings` command turns on the project's `postgres` feature,
-which `wings new` declares. When you run `gos` yourself, pass the feature:
-`gos build --release --features postgres`.
+`wings run`, `wings migrate`, `wings build` and the other project commands
+need nothing more. The driver is compiled in: the `wings` command turns on the
+project's `postgres` feature, which `wings new` declares. When you run `gos`
+yourself, pass the feature: `gos build --release --features postgres`.

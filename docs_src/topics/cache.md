@@ -5,9 +5,9 @@ description: Cache whole pages, or values that are slow to compute, in the Gossa
 
 # Caching
 
-The cache stores things that are slow to make: whole pages, or values a view
-computes. It is a terndb database in its own folder, separate from the
-site's database, so a site on PostgreSQL uses it too.
+The cache stores things that are slow to produce: whole pages, or values a
+view computes. It is a terndb database in a separate folder from the site's
+database, so it works the same for a site on PostgreSQL.
 
 Turn it on in `settings.toml`:
 
@@ -17,9 +17,9 @@ enabled = true
 ttl_secs = 300
 ```
 
-With the cache off, every call works as if nothing were kept: pages run their
-view, and `get_or_set` makes its value each time. Code that uses the cache
-needs no change to run without it.
+With the cache off, every call behaves as if the cache were empty: pages run
+their view, and `get_or_set` computes its value each time. Code that uses the
+cache runs unchanged without it.
 
 ## Whole Pages
 
@@ -30,7 +30,7 @@ urls::get("archive/", cache::page(archive, ttl_secs: 600))
 ```
 
 A request for the same address within that time is served from the cache,
-without running the view. Only responses that are safe to share are cached:
+without running the view. Only responses that are safe to reuse are cached:
 
 - a `GET` or `HEAD` of a route with no session;
 - a `200` that sets no cookie, and whose `Cache-Control` does not forbid it
@@ -55,11 +55,11 @@ let motd = cache::get(ctx, "motd")?
 cache::delete(ctx, "motd")?
 ```
 
-A `ttl_secs` of 0, or left out, takes `[cache] ttl_secs`. An entry past its
-time reads as missing.
+A `ttl_secs` of 0, or none, uses `[cache] ttl_secs`. An expired entry reads as
+missing.
 
-Keys are shared across the site: start each with the app's name
-(`blog:popular`) to keep two apps apart.
+Keys are global to the site, so start each with the app's name
+(`blog:popular`) to keep apps from colliding.
 
 ## Emptying It
 
@@ -68,15 +68,15 @@ wings clearcache
 ```
 
 empties the cache. `cache::clear(settings, expired: true)` removes only
-entries whose time is up.
+expired entries.
 
 ## Settings
 
 | Key | Default | Meaning |
 |---|---|---|
 | `[cache] enabled` | `false` | Turns the cache on |
-| `[cache] dir` | `"cache"` | The folder its database lives in |
-| `[cache] ttl_secs` | `300` | How long an entry lasts when a call gives no time |
+| `[cache] dir` | `"cache"` | The folder for the cache database |
+| `[cache] ttl_secs` | `300` | How long an entry lasts when a call sets no time |
 
-Each server of a site has a separate cache folder. A site built without the
-`terndb` feature has no cache: keep the feature on beside `postgres`.
+Each server of a site has its cache folder. A site built without the `terndb`
+feature has no cache, so keep that feature on alongside `postgres`.

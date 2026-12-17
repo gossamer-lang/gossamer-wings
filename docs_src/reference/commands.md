@@ -21,7 +21,7 @@ on the Wings release the command came with, or on the Wings checkout at
 
 Adds an app in `src/NAME`: `mod.gos`, `views.gos` with one route, a template
 and a static folder. It lists the app in `src/main.gos` when that file has the
-shape `wings new` writes, and says so when it does not.
+shape `wings new` writes, and prints a note when it can't.
 
 ### `wings run`
 
@@ -47,7 +47,7 @@ load. Prints the number of apps and routes and the static prefix.
 ### `wings createsuperuser`
 
 Asks for a username, an email and a password (read without echo from a
-terminal), and creates a user who holds every permission. Needs `auth::app()`.
+terminal), and creates a user with every permission. Needs `auth::app()`.
 
 ### `wings clearcache`
 
