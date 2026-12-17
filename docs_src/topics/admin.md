@@ -1,13 +1,13 @@
 ---
 title: The admin site - Gossamer Wings
-description: The Gossamer Wings admin site - tables read from migrations, lists with search and filters, forms, references, deletes that say what they take, actions, the app's checks, per-row permissions, file columns, history and languages.
+description: The Gossamer Wings admin site - tables read from migrations, lists with search and filters, forms, references, delete previews, actions, checks, per-row permissions, file columns, history and languages.
 ---
 
 # The Admin Site
 
-The admin lets staff read and change the site's tables in a browser. It learns
-the tables from the apps' migrations: each column's type, which are required,
-and what each reference points at. A table needs nothing more to appear.
+The admin lets staff browse and edit the site's tables. It learns the tables
+from the apps' migrations: each column's type, which columns are required,
+and what each reference points at. A table shows up with no extra code.
 
 ```gossamer
 wings::main(#[auth::app(), blog::app(), admin::app()])
@@ -24,12 +24,13 @@ The admin needs `wings::auth` for its users. Its pages are under `admin/`;
 - **A form** to add or change a row, with a field for each column's type: a
   check box for a `Bool`, a date and time in the user's zone for a
   `DateTime`, a picker for a reference, a file upload for `Bytes`.
-- **A delete page** that says what the delete takes with it before it asks.
+- **A delete page** that lists everything a delete will remove before you
+  confirm.
 - **A history** of each row: who changed what, and when.
 
-A required column left empty, a value a unique constraint refuses, and a
-reference to a row that is not there are each named on their field. Times are
-shown and read in the user's [time zone](timezones.md).
+An empty required column, a value that breaks a unique constraint, and a
+reference to a missing row are each reported on their field. Times are shown
+and entered in the user's [time zone](timezones.md).
 
 ## Choosing What to Show
 
@@ -63,32 +64,33 @@ admin::app(tables: #[
 | `hidden` | Columns the admin does not show |
 | `ordering` | The column the list is sorted by, `-` first for largest first; newest first otherwise |
 | `per_page` | Rows a page of the list shows (50) |
-| `check` | The app's checks of a row before it is saved |
+| `check` | The app's checks on a row before it is saved |
 | `actions` | What staff can do to the rows they select |
-| `owner` | The column with the id of the user a row belongs to |
+| `owner` | The column with the id of the user who owns a row |
 | `row_access` | A rule for each row and action, narrowing what the permissions allow |
 
 `hide: #["table"]` leaves tables out. The admin already leaves out
 bookkeeping tables: migrations, sessions, sign-in tokens, failed sign-ins,
 upload parts, its log, and the memberships and grants that the user and group
-pages edit. A `Display` naming one shows it after all.
+pages edit. A `Display` for one of these tables shows it anyway.
 
 ## References
 
-A column that refers to another table is picked from that table's rows, by
-the referred table's `title` column, and the list shows that title linked to
-the row. A row's page lists the rows of other tables that refer to it.
+A column that references another table gets a picker of that table's rows,
+labelled by the referenced table's `title` column, and the list shows that
+title linked to the row. A row's page lists the rows of other tables that
+point at it.
 
-Before a delete, the page says what else goes, as each reference's
-`on_delete` says ([Migrations](migrations.md#references)): the rows a cascade
-deletes, the references it clears, and the rows that keep the delete from
-happening.
+Before a delete, the page shows what else is affected, following each
+reference's `on_delete` ([Migrations](migrations.md#references)): the rows a
+cascade deletes, the references it clears, and the rows that block the
+delete.
 
 ## The App's Checks
 
 The admin checks each column's type and whether it is required. `check` adds
-the app's rules, returning a message per column, or under `""` for the row as
-a whole:
+the app's rules, returning a message per column, or under `""` for the whole
+row:
 
 ```gossamer
 fn post(ctx: Ctx, row: admin::Record) -> Map<String, String> {
@@ -102,13 +104,13 @@ fn post(ctx: Ctx, row: admin::Record) -> Map<String, String> {
 admin::Display { table: "blog_posts", check: Some(post) }
 ```
 
-A `Record` is the row as it would be saved, each column's value by name. An
-empty map lets the save go ahead.
+A `Record` is the row as it would be saved, with each column's value by name.
+An empty map lets the save go ahead.
 
 ## Actions
 
-The list's check boxes pick rows. Staff then delete them, after one page that
-says what that comes to, or run one of the table's actions:
+The list's check boxes pick rows. Staff then either delete them, after a page
+listing what the delete removes, or run one of the table's actions:
 
 ```gossamer
 fn publish(ctx: Ctx, rows: Vec<admin::Record>) -> Result<String, HttpError> {
@@ -125,10 +127,10 @@ admin::Display {
 }
 ```
 
-The action returns a message for the user, shown above the list, and is
-written to the log. It needs the table's `change` permission unless it names
-another in `permission`. A selection that includes a row the user may not act
-on is refused with a 403.
+The action returns a message, shown above the list, and is recorded in the
+log. It needs the table's `change` permission unless it names another in
+`permission`. A selection that includes a row the user may not act on is
+refused with a 403.
 
 ## Permissions
 
@@ -142,12 +144,13 @@ permission per action:
 | `admin.<table>.change` | Change rows, and run actions |
 | `admin.<table>.delete` | Delete rows |
 
-A superuser holds them all. A table with an `owner` also takes `view_own`,
-`change_own` and `delete_own`, which reach only the rows whose owner column
-holds the user's id. When someone without `change` over every row adds one,
-the admin fills in its owner with their id.
+A superuser has them all. A table with an `owner` also takes `view_own`,
+`change_own` and `delete_own`, which cover only the rows whose owner column
+is the user's id. When someone without `change` on every row adds one, the
+admin sets its owner to their id.
 
-`row_access` narrows further, row by row, for access permissions cannot say:
+`row_access` narrows access further, row by row, for rules permissions can't
+express:
 
 ```gossamer
 fn unlocked(ctx: Ctx, action: String, row: admin::Record) -> bool {
@@ -163,28 +166,27 @@ The admin shows `auth_users` and `auth_groups` with pages made for them:
 
 - a user is added with a password, which is hashed, and has a page to set a
   new one; password hashes and API key digests are never shown;
-- a user's page ticks their groups and their permissions;
-- a group's page ticks its permissions and its members.
+- a user's page has check boxes for their groups and permissions;
+- a group's page has check boxes for its permissions and members.
 
-The permissions offered are every permission the admin and the site's routes
-name.
+The permissions listed are all those the admin and the site's routes use.
 
 ## Files
 
-A `Bytes` column takes a file upload on the form, and shows a link that
-downloads what it holds, with its type read from its bytes.
+A `Bytes` column takes a file upload on the form, and shows a download link.
+The file's type is detected from its content.
 
 ## The Log
 
-Each change made through the admin is written to `admin_log`: who, when, which
-table and row, and what changed. The index lists the latest; a row's history
-page lists the row's.
+Each change made through the admin is recorded in `admin_log`: who, when,
+which table and row, and what changed. The index lists the latest changes,
+and a row's history page lists the changes to that row.
 
 ## Languages
 
-The admin's pages are in English, German, French and Spanish. It uses
-whichever of those `[i18n] locales` lists, chosen the same way as for the rest
-of the site ([Languages](i18n.md)), and English otherwise.
+The admin's pages are in English, German, French and Spanish. It uses those
+that `[i18n] locales` lists, picked the same way as for the rest of the site
+([Languages](i18n.md)), and falls back to English.
 
 ## Changing Its Look
 

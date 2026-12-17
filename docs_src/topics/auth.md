@@ -78,14 +78,14 @@ taken username is an error saying so. A user may be:
 
 - **active** (`is_active`): only an active user can sign in;
 - **staff** (`is_staff`): may use the admin site, within their permissions;
-- **superuser** (`is_superuser`): holds every permission.
+- **superuser** (`is_superuser`): has every permission.
 
 `wings createsuperuser` creates the first user from the command line.
 
 ## Groups and Permissions
 
 A permission is a name, such as `blog.publish`. Grant it to a user, or to a
-group whose members then hold it:
+group so that all its members have it:
 
 ```gossamer
 auth::grant(&mut db, user_id, "blog.publish")?
@@ -118,17 +118,17 @@ directly ([Sessions](sessions.md)).
 
 Failed sign-ins are counted per address and name (five), per address
 (twenty) and per name (fifty), over ten minutes. Past a limit the sign-in page
-returns 429 until the window passes. The counts live in the database, so every
-server of a site shares them.
+returns 429 until the window passes. The counts are kept in the database, so
+they apply across every server of a site.
 
 Reset mails are capped at five per address and three per email over the same
 ten minutes. Past a cap the reset page responds as usual but sends nothing.
 
 ## Two-Factor Codes
 
-A user who turns sign-in codes on at `accounts/settings/two-factor/` gets a
-six-digit code by mail after their password. A code works once, for five
-minutes, and three wrong codes end the attempt. Mail must be set up
+A user who turns on sign-in codes at `accounts/settings/two-factor/` gets a
+six-digit code by mail after entering their password. A code works once, for
+five minutes, and three wrong codes end the attempt. Mail must be set up
 ([Mail](mail.md)).
 
 ## Password Resets

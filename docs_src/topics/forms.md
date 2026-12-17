@@ -8,11 +8,10 @@ description: Bind HTML forms to structs in Gossamer Wings, validate them field b
 Wings has two ways to read what a request sends:
 
 - **Typed input** (`post_with::<In>`) fills a struct before the view runs, and
-  returns a 400 when the request does not fit. It suits APIs and links, where
+  returns a 400 when the request doesn't match. It suits APIs and links, where
   a bad request is the client's mistake ([URLs and routing](urls.md#typed-input)).
 - **Forms** (`web::form`) bind inside the view and keep what was typed and
-  what was wrong, so the page can be shown again. They suit pages a person
-  fills in.
+  any errors, so the page can be shown again. They suit pages people fill in.
 
 ## Binding a Form
 
@@ -36,9 +35,9 @@ fn signup(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
 ```
 
 `form::bind::<T>(r)` reads the request's fields, from a URL-encoded or
-multipart body or a `GET` form's query, into a `T`. Each field is read as the
-type it declares, and each problem is recorded against its field: a number
-that does not parse, a required field left out.
+multipart body or a `GET` form's query, into a `T`. Each field is converted
+to its declared type, and each problem, such as a number that doesn't parse
+or a missing required field, is recorded against its field.
 
 - A checkbox that is not ticked sends nothing, so a `bool` field the form
   leaves out is `false`.
@@ -47,11 +46,11 @@ that does not parse, a required field left out.
 
 `form::bind_valid::<T>(r)` binds, then runs `T`'s `validate` when it bound.
 
-A `Form<T>` holds:
+A `Form<T>` has:
 
 | Field or method | What it is |
 |---|---|
-| `typed.value` | The bound value, when every field read as its type |
+| `typed.value` | The bound value, when every field converted to its type |
 | `typed.values` | Each field's text as sent, for showing the form again |
 | `typed.errors` | The problems, by field; one that belongs to no field is under `""` |
 | `typed.is_valid()` | Whether it bound and nothing is wrong |
@@ -61,7 +60,7 @@ A `Form<T>` holds:
 ## Validation
 
 A type that implements `validate::Validate` checks a bound value. It adds a
-`FieldError` per broken rule, keyed by the field, so a person sees every
+`FieldError` for each broken rule, keyed by field, so people see every
 problem at once:
 
 ```gossamer
@@ -82,12 +81,12 @@ impl validate::Validate for Signup {
 A `FieldError` has the field, a message for people, and a code a client can
 match on. `validate::password(field, text, rules)` checks a password against
 `PasswordRules`: its length (ten characters by default), the kinds of
-characters it must hold, and passwords refused outright.
+characters it must contain, and a list of passwords to refuse.
 
 ## Showing a Form Again
 
-`typed.view()` gives every field `T` declares an entry in both maps, empty
-where nothing was typed or nothing is wrong, so a template reads any field
+`typed.view()` gives every field of `T` an entry in both maps, empty where
+nothing was typed or nothing is wrong, so a template can read any field
 without checking for it first:
 
 ```html
@@ -131,6 +130,6 @@ The CSRF token travels as a field of the same form.
 
 ## After a Form Is Handled
 
-Answer a form that worked with `redirect`, a `303 See Other`, so reloading
-the next page does not send the form again. Answer one with problems with the
-page itself, status 200, holding what was typed.
+When a form succeeds, respond with `redirect`, a `303 See Other`, so
+reloading the next page doesn't send the form again. When it has problems,
+respond with the page itself, status 200, filled with what was typed.

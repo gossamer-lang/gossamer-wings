@@ -57,7 +57,7 @@ pub fn migrations() -> Vec<Migration> {
 
 Each column has a name and a type:
 
-| Type | Holds |
+| Type | Stores |
 |---|---|
 | `Type::Id` | The primary key: a 64-bit id the database gives each new row |
 | `Type::Text` | Text |
@@ -68,13 +68,13 @@ Each column has a name and a type:
 | `Type::Uuid`, `Type::UuidId` | A UUID; a UUIDv7 primary key |
 
 `.required()` makes a column `NOT NULL`. `published` may be empty: a post with
-no publication time is a draft. `.references("auth_users")` says `author_id`
-holds the id of a user, and the database refuses an id no user has. When a
+no publication time is a draft. `.references("auth_users")` makes `author_id`
+point at a user, and the database refuses an id that matches no user. When a
 user is deleted, a reference that may be empty is cleared, so their posts
 stay.
 
-The table is named `blog_posts`, after the app. Prefixing each table with its
-app's name stops two apps from using the same table name.
+The table is named `blog_posts`, after the app. Prefixing tables with the app
+name keeps two apps from clashing over a table name.
 
 ## Users and the Admin
 
@@ -106,7 +106,7 @@ wings: applied admin.0001_initial
 
 Wings records each migration it applies in the table `sqlx_migrations`, so the
 next `wings migrate` applies only new ones. Each migration runs in a
-transaction: if one step fails, none of its steps stay.
+transaction, so if one step fails, the whole migration is rolled back.
 
 !!! warning "Never edit a migration that has run"
     Once a migration has run anywhere, leave it as it is. To change a table,
@@ -114,7 +114,7 @@ transaction: if one step fails, none of its steps stay.
 
 ## Create a Superuser
 
-A superuser holds every permission:
+A superuser has every permission:
 
 ```sh
 wings createsuperuser

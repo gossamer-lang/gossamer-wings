@@ -37,8 +37,8 @@ use {
 
 `on_delete: OnDelete::Cascade` deletes a post's comments with it. Without it,
 a required reference is `Restrict`: the database would refuse to delete a post
-that has comments. The admin's delete page lists what a delete takes with it
-before it asks you to confirm.
+that has comments. Before you confirm a delete, the admin lists everything it
+will remove.
 
 ```sh
 wings migrate
@@ -51,7 +51,7 @@ wings: applied blog.0002_comments
 ## Routes with a Policy
 
 A form that changes data needs protection from other sites posting to it
-(cross-site request forgery). A route's **policy** says what it needs. The
+(cross-site request forgery). A route's **policy** declares what it needs. The
 post page and the comment route both keep a session and check a CSRF token:
 
 ```gossamer
@@ -85,8 +85,8 @@ use {
 ```
 
 With `csrf`, a `POST` must carry the token the site gave the page, and must
-come from the site's origin. Anything else gets a 403. A route sets only
-what it needs, and a route that sets nothing pays nothing for it.
+come from the site's origin. Anything else gets a 403. Each route turns on
+only what it needs, and a route that turns on nothing costs nothing extra.
 
 ## The Form's Data
 
@@ -115,9 +115,9 @@ impl validate::Validate for NewComment {
 
 ## Showing the Post and Its Form
 
-The post page now shows the comments and the form. The form either starts
-empty or holds what a visitor sent with what was wrong, so the page is built
-by one function both views call:
+The post page now shows the comments and the form. The form is either empty,
+or filled with what a visitor sent and the errors in it, so both views build
+the page with one function:
 
 ```gossamer
 #[derive(Default)]
@@ -185,8 +185,8 @@ fn comment(r: http::Request, input: PostId, ctx: Ctx) -> Result<http::Response, 
 }
 ```
 
-1. `form::bind_valid` reads the form's fields into a `NewComment`, each as the
-   type its field declares, then runs `validate`.
+1. `form::bind_valid` reads the form fields into a `NewComment`, converting
+   each to its field's type, then runs `validate`.
 2. If anything is wrong, the post page is shown again with what was typed and
    what was wrong.
 3. Otherwise the view checks the post is published, saves the comment, and

@@ -24,12 +24,12 @@ The handler gets the upgrade request, the open connection and the context. The
 connection closes when the handler returns. A plain HTTP request to a path only
 a socket route matches gets a 426 Upgrade Required.
 
-A socket route and a page route may share a pattern: an upgrade reaches the
-socket route, and any other request the page route. A site with no socket
-routes never reads the upgrade headers.
+A socket route and a page route may use the same pattern: an upgrade goes to
+the socket route, and any other request to the page route. A site with no
+socket routes never reads the upgrade headers.
 
 `websocket` is `std::http::websocket`: `recv` returns the next text message,
 or an error once the connection closes; `send_text` and `send_binary` send a
-frame, and `close` ends the connection. A handler that pushes updates runs one goroutine per
-connection, so to broadcast, store the connections' senders somewhere every
-handler can reach, such as a `sync::MutexCell`.
+frame, and `close` ends the connection. Each connection runs its handler in a
+separate goroutine, so to broadcast, store the connections' senders where
+every handler can reach them, such as in a `sync::MutexCell`.

@@ -12,7 +12,7 @@ createuser app
 createdb -O app mysite
 ```
 
-## 2. Name It in the Settings
+## 2. Add It to the Settings
 
 ```toml
 [database]
@@ -25,8 +25,8 @@ pool = 8
 `dbname`, `sslmode`, or a Unix socket folder as `host=/var/run/postgresql`.
 Keep a password out of the file: `GOSWINGS_DATABASE_URL="... password=..."`.
 
-`pool` bounds the sessions the site opens. The driver pipelines statements
-over each, so a few serve many requests at once.
+`pool` limits how many connections the site opens. The driver pipelines
+statements over each one, so a few connections serve many requests at once.
 
 ## 3. Migrate and Run
 
@@ -54,8 +54,8 @@ gos build --release --features postgres
 WINGS_TEST_POSTGRES_URL="host=/var/run/postgresql dbname=mysite_test" gos test --features postgres
 ```
 
-Tests on PostgreSQL get a fresh schema per test client in the database
-`WINGS_TEST_POSTGRES_URL` names, dropped afterwards.
+Tests on PostgreSQL get a fresh schema per test client in the database set in
+`WINGS_TEST_POSTGRES_URL`, dropped afterwards.
 
 ## What Changes
 
@@ -63,13 +63,12 @@ Nothing in the code: the migrations, queries, constraints and transactions
 behave the same on both. SQL you write by hand with `fetch_all` or
 `Step::Raw` is in PostgreSQL's dialect, with `$1` placeholders.
 
-The cache still uses terndb, in a separate folder, so keep the `terndb` feature
-on beside `postgres`; it is on by default.
+The cache still uses terndb, in a separate folder, so keep the `terndb`
+feature on alongside `postgres`. It is on by default.
 
 ## Moving Data From terndb
 
-A build supports one database, so moving a site's data takes two runs of a
-command you write ([Add a command](commands.md)): built for terndb, it
-writes each table's rows to JSON files; built for PostgreSQL, after
-`wings migrate`, it reads them back, table by table in the order the
-migrations create them.
+A build supports one database, so moving a site's data takes a command you
+write ([Add a command](commands.md)), run twice. Built for terndb, it writes
+each table's rows to JSON files. Built for PostgreSQL, after `wings migrate`,
+it reads them back, table by table, in the order the migrations create them.

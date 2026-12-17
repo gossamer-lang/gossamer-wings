@@ -5,7 +5,7 @@ description: Atom feeds, sitemaps, Markdown pages and zip downloads in Gossamer 
 
 # Feeds, Sitemaps and Markdown
 
-`wings::contrib` has routes many sites want.
+`wings::contrib` has routes that many sites need.
 
 ## Feeds
 
@@ -49,8 +49,8 @@ fn pages(ctx: Ctx) -> Result<Vec<sitemap::Url>, HttpError> {
 ```
 
 A page's `loc` may be a path on the site, which is made absolute.
-`contrib::named_pages(ctx, names)` lists the routes of those names, each of
-which captures nothing. A site with more than 50,000 pages gets an index of
+`contrib::named_pages(ctx, names)` lists the routes with those names, which
+must have no captures. A site with more than 50,000 pages gets an index of
 sitemaps, each part at `sitemap.xml?section=N`, as the protocol requires.
 
 ## Markdown Pages

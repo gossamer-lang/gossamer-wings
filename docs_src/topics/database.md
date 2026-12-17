@@ -22,8 +22,8 @@ url = "host=127.0.0.1 user=app dbname=mysite"
 pool = 8
 ```
 
-The `wings` command builds the project with the feature `[database] driver`
-names. Because the driver is fixed at build time, a query calls it directly,
+The `wings` command builds the project with the feature named by
+`[database] driver`. Because the driver is fixed at build time, a query calls it directly,
 with no dispatch in between. [Use PostgreSQL](../howto/postgresql.md) has the
 steps.
 
@@ -37,15 +37,15 @@ opens no database at all.
 let mut db = ctx.db()?
 ```
 
-`ctx.db()` takes a connection from the site's pool. It goes back when the last
-reference to it goes. Outside a view, in a command or a test,
+`ctx.db()` takes a connection from the site's pool. It returns to the pool
+when nothing refers to it anymore. Outside a view, in a command or a test,
 `wings::db::open(settings)` opens one connection, and
 `wings::db::open_read_only(settings)` one that can never write.
 
 ## Rows as Structs
 
-A query's rows decode into a struct that derives `Default`. Each field takes
-the column of its name, and columns the struct does not name are skipped:
+A query's rows decode into a struct that derives `Default`. Each field reads
+the column with the same name, and columns without a field are skipped:
 
 ```gossamer
 #[derive(Default)]
@@ -69,7 +69,7 @@ A column that may be NULL decodes into an `Option` of its type.
 
 ## The Query Builder
 
-Statements are built value by value and rendered for the database. Values
+Statements are built from values and rendered for the database. Values
 are always bound as arguments, never pasted into SQL text, so a value cannot
 change what a statement does.
 
@@ -88,14 +88,14 @@ let changed = sqlx::exec(&mut db, query::update("blog_posts").set("title", "Hi")
 let removed = sqlx::exec(&mut db, query::delete("blog_posts").where_eq("id", id))?
 ```
 
-| Function | Answers |
+| Function | Returns |
 |---|---|
 | `sqlx::all::<T>(db, q)` | Every row `q` selects |
 | `sqlx::one::<T>(db, q)` | The one row `q` selects; none, or more than one, is an error |
 | `sqlx::optional::<T>(db, q)` | The row `q` selects, or `None`; more than one is an error |
 | `sqlx::count(db, q)` | The number a `query::count` counts |
 | `sqlx::insert(db, q)` | The primary key of the inserted row |
-| `sqlx::insert_uuid(db, q)` | The UUIDv7 key it gave a row of a `UuidId` table |
+| `sqlx::insert_uuid(db, q)` | The UUIDv7 key of the row inserted into a `UuidId` table |
 | `sqlx::exec(db, q)` | The number of rows an update or delete changed |
 
 A select narrows and orders with:
@@ -109,8 +109,8 @@ A select narrows and orders with:
 | `.order_by(column)`, `.order_by_desc(column)` | Sorts, smallest or largest first |
 | `.limit(n)`, `.offset(n)` | Keeps at most `n` rows; skips the first `n` |
 
-Conditions are joined by `AND`. A comparison with NULL never holds, on terndb
-as on PostgreSQL: `.filter("published", Op::Le, now)` leaves out rows whose
+Conditions are joined by `AND`. A comparison with NULL is never true, on
+terndb as on PostgreSQL: `.filter("published", Op::Le, now)` leaves out rows whose
 `published` is NULL.
 
 `Like` and `ILike` take a pattern, where `%` stands for any run of characters
@@ -124,7 +124,7 @@ let found = sqlx::all::<Post>(&mut db, query::select("blog_posts").filter("title
 
 ## SQL Text
 
-For what the builder doesn't say, such as a join, write SQL in the
+For what the builder can't express, such as a join, write SQL in the
 database's dialect:
 
 ```gossamer
@@ -132,10 +132,10 @@ let rows = sqlx::fetch_all::<Line>(&mut db, "SELECT p.title, u.username FROM blo
 ```
 
 `fetch_all`, `fetch_one` and `fetch_optional` read rows as the builder's
-functions do. The text is sent as written, so it is tied to one database:
-terndb has no joins, for one. `query::raw(driver, text, args)` makes a
-statement for one driver that the builder's functions run, and refuse on
-another.
+functions do. The text is sent as written, so it is tied to one database
+(terndb, for example, has no joins). `query::raw(driver, text, args)` makes a
+statement for one driver. The builder's functions run it on that driver and
+refuse it on any other.
 
 A statement whose shape never changes can be rendered once, while compiling:
 
@@ -157,7 +157,7 @@ let id = sqlx::atomic(&mut db, |tx| {
 ```
 
 Inside, each statement sees the ones before it. Other connections see none of
-them until the commit. On terndb, a transaction holds the database for writing
+them until the commit. On terndb, a transaction locks the database for writing
 from its first write until it ends, and other connections' reads wait for the
 commit.
 
@@ -165,7 +165,7 @@ commit.
 
 The database refuses a write that breaks a unique constraint, leaves a
 required column empty, or references a row that does not exist. The
-connection reports which, so a view can say what went wrong:
+connection reports which one, so a view can tell the visitor what went wrong:
 
 ```gossamer
 let saved = sqlx::insert(&mut db, query::insert("auth_users").set("username", name))
@@ -182,5 +182,5 @@ other two. Each works the same on terndb and PostgreSQL.
 ## Without a Database
 
 A site with no migrations and no `[database]` section has no database:
-nothing is opened or created on disk, `wings migrate` says that no app
+nothing is opened or created on disk, `wings migrate` reports that no app
 declares a table, and `ctx.db()` returns an error saying how to add one.

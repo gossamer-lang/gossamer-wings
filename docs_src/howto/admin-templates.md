@@ -5,9 +5,9 @@ description: Override the Gossamer Wings admin site's templates from your projec
 
 # Change the Admin's Look
 
-The admin's pages come from templates that come with Wings. A project
-replaces one by writing a template of the same name in its `templates`
-folder, which is searched before the admin's.
+The admin's pages use templates that ship with Wings. To replace one, put a
+template with the same name in the project's `templates` folder, which is
+searched before the admin's.
 
 | Template | Page |
 |---|---|
@@ -15,7 +15,7 @@ folder, which is searched before the admin's.
 | `admin/index.html` | The list of tables and the latest changes |
 | `admin/list.html` | A table's rows, with search, filters and actions |
 | `admin/form.html` | Adding or changing a row |
-| `admin/delete.html` | Asking before a delete, and saying what it takes with it |
+| `admin/delete.html` | Confirming a delete, with a list of what it removes |
 | `admin/history.html` | A row's history |
 | `admin/password.html` | Setting a user's password |
 
@@ -27,8 +27,8 @@ in the Wings repository into `templates/admin/` in your project.
 
 ## 2. Change It
 
-To put the site's name and colours on every page, change `admin/base.html`
-only. The other pages extend it, so they follow.
+To put the site's name and colours on every page, change only
+`admin/base.html`. The other pages extend it, so they pick up the change.
 
 Keep the forms' hidden CSRF field (`{{.csrf_field}}`) and the field names the
 admin reads, or the pages stop working.

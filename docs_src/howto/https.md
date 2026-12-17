@@ -5,8 +5,8 @@ description: Serve a Gossamer Wings site over HTTPS from the program itself, wit
 
 # Serve HTTPS
 
-A Wings site can serve HTTPS itself, beside its plain HTTP address. The other
-way is a [reverse proxy](proxy.md) in front of it.
+A Wings site can serve HTTPS itself, alongside its plain HTTP address. The
+alternative is a [reverse proxy](proxy.md) in front of it.
 
 ## 1. Get a Certificate
 
@@ -14,7 +14,7 @@ You need the certificate chain and its private key, each a PEM file. A
 service such as Let's Encrypt issues them; `certbot certonly --standalone -d
 example.com` writes `fullchain.pem` and `privkey.pem`.
 
-## 2. Name Them in the Settings
+## 2. Add Them to the Settings
 
 ```toml
 [tls]
@@ -24,8 +24,8 @@ key = "/etc/letsencrypt/live/example.com/privkey.pem"
 ```
 
 The site serves HTTPS at `[tls] addr`, and the same site over HTTP at
-`[server] addr`. A missing or malformed file stops the site at startup,
-naming it.
+`[server] addr`. A missing or malformed file stops the site at startup with an
+error naming the file.
 
 ```sh
 ./mysite run

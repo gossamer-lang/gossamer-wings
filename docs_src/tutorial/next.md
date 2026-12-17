@@ -5,11 +5,11 @@ description: Where to go after the Gossamer Wings tutorial - topic guides, how-t
 
 # What Next
 
-The documentation is in three parts beside the tutorial:
+Besides the tutorial, the documentation has three parts:
 
 - **[Topic guides](../topics/index.md)** explain one part of Wings at a time:
   routing, views, templates, databases, forms, users, the admin, caching and
-  the rest. Read one when you start using that part.
+  more. Read one when you start using that part.
 - **[How-to guides](../howto/index.md)** are short recipes for one task:
   switching to PostgreSQL, serving HTTPS, adding a command.
 - **[Reference](../reference/index.md)** lists every command, setting,

@@ -5,10 +5,10 @@ description: Tell the Gossamer Wings admin which columns to list, search and fil
 
 # Part 7: Shaping the Admin
 
-The admin works from the migrations alone. A `Display` per table tells it
-more: what to call the table, what to list, what to search and filter by, what
-the app checks before a row is saved, and what staff may do to many rows at
-once.
+By default, the admin knows only what the migrations tell it. A `Display`
+for a table adds more: what to call the table, which columns to list, what to
+search and filter by, what to check before a row is saved, and what staff can
+do to many rows at once.
 
 ## Display the Blog's Tables
 
@@ -60,15 +60,15 @@ What each field does:
   without regard to case.
 - `filters` narrows the list: a reference by the row it points to, a time by today,
   the past seven days, this month, this year, or any range.
-- `owner` is the column with a row's user, for the `_own` permissions
-  below. When someone who may not change every post adds one, the admin
-  fills in `author_id` with their id.
+- `owner` is the column that points at a row's user, for the `_own`
+  permissions below. When someone who can't change every post adds one, the
+  admin sets `author_id` to their id.
 
 ## The App's Checks
 
 The admin already checks each column's type and whether it is required. An
-app adds rules with `check`, which returns what is wrong with each
-column. Write `src/blog/admin_checks.gos`:
+app adds its rules with `check`, which returns the problems with each column.
+Write `src/blog/admin_checks.gos`:
 
 ```gossamer
 use {
@@ -92,14 +92,14 @@ pub fn post(_ctx: Ctx, row: admin::Record) -> Map<String, String> {
 }
 ```
 
-A `Record` is the row about to be saved, each column's value by name. An empty
-map lets the save go ahead. A problem with the row as a whole goes under `""`.
+A `Record` is the row about to be saved, with each column's value by name. An
+empty map lets the save go ahead. A problem with the whole row goes under `""`.
 
 ## An Action
 
-The list has a check box on each row. Staff pick rows, then an action: delete
-them, after a page that says what that comes to, or one of the table's
-`actions`. Add to `admin_checks.gos`:
+The list has a check box on each row. Staff pick rows, then an action: either
+delete them, after a page listing what the delete removes, or one of the
+table's `actions`. Add to `admin_checks.gos`:
 
 ```gossamer
 /// Publishes the picked posts as of now.
@@ -114,8 +114,8 @@ pub fn publish(ctx: Ctx, rows: Vec<admin::Record>) -> Result<String, HttpError> 
 }
 ```
 
-The action returns a message for the user, and the admin shows it above the
-list. It is written to the admin's log like any other change.
+The action returns a message, which the admin shows above the list. The
+action is recorded in the admin's log like any other change.
 
 ## Permissions
 
@@ -125,7 +125,7 @@ permission per action: `admin.blog_posts.view`, `.add`, `.change` and
 another permission.
 
 A table with an `owner` also takes `admin.blog_posts.view_own`,
-`.change_own` and `.delete_own`, which reach only the rows the user owns. To let
+`.change_own` and `.delete_own`, which cover only the user's own rows. To let
 writers manage the posts they wrote and no one else's:
 
 1. In the admin, open **auth_groups** and add a group named `writers`.

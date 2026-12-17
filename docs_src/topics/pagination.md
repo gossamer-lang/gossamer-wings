@@ -14,31 +14,31 @@ let posts = paginate::query::<Post>(&mut db, query::select("blog_posts").order_b
 render::<Index>(ctx, "blog/index.html", Index { posts })
 ```
 
-`paginate::query` counts the rows the select matches, then reads the one page of
-them, in the select's order. `paginate::number(r)` reads `?page=`; a missing or
-unreadable number is the first page, and a number past the end shows the
+`paginate::query` counts the rows the select matches, then reads one page of
+them, in the select's order. `paginate::number(r)` reads `?page=`. A missing
+or invalid number means the first page, and a number past the end shows the
 last.
 
-`paginate::of(items, number, per_page)` cuts a list the view already has.
+`paginate::of(items, number, per_page)` pages a list the view already has.
 `paginate::page(items, count, number, per_page)` builds a page around items
 the view made, such as summaries of the rows a query read.
 
 ## In a Template
 
-A `Page` holds:
+A `Page` has:
 
-| Field | Holds |
+| Field | Contains |
 |---|---|
 | `items` | The page's items |
 | `number`, `pages` | This page's number, from 1, and how many there are |
-| `count`, `per_page` | How many items the whole list holds, and how many a page shows |
+| `count`, `per_page` | How many items the whole list has, and how many a page shows |
 | `has_previous`, `previous` | Whether there is a page before, and its number |
 | `has_next`, `next` | Whether there is a page after, and its number |
 | `start_index`, `end_index` | The positions of the page's first and last item in the whole list |
 | `links` | The pages to link to: near this one and at both ends |
 
 Each link has a `number`, whether it is the `current` page, and whether it is
-a `gap` standing for the pages left out between two:
+a `gap` that stands for skipped pages:
 
 ```html
 {{range .posts.items}}<li>{{.title}}</li>{{end}}

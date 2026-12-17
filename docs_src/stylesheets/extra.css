@@ -1,7 +1,6 @@
 /* Gossamer Wings: the colors of a gossamer-winged butterfly. Blue wings,
    black margins, a white fringe, orange spots near the hind wing's edge, and
-   a gray underside. Gossamer threads drift behind the hero and a short thread
-   underlines every second-level heading. */
+   a gray underside. Gossamer threads drift behind the hero. */
 
 :root {
   --wing-blue: #3b6fb6;
@@ -16,7 +15,6 @@
   --under-gray-light: #d7dce3;
   --under-gray-pale: #f4f5f7;
 
-  --thread: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 20' fill='none' stroke='%23000' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='M2 12C26 3 46 19 70 10S108 4 118 9'/%3E%3C/svg%3E");
 }
 
 [data-md-color-scheme="default"] {
@@ -83,18 +81,6 @@
 .md-typeset h2,
 .md-typeset h3 {
   color: var(--gw-heading);
-}
-
-/* A gossamer thread underlines every second-level heading. */
-.md-typeset h2::after {
-  content: "";
-  display: block;
-  width: 4.5rem;
-  height: 0.75rem;
-  margin-top: 0.35rem;
-  background: var(--spot-orange);
-  -webkit-mask: var(--thread) no-repeat left center / contain;
-  mask: var(--thread) no-repeat left center / contain;
 }
 
 /* Hero */

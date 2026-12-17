@@ -5,8 +5,8 @@ description: Keep times as instants in Gossamer Wings, and show and read them in
 
 # Time Zones
 
-Times are kept as instants: a `DateTime` column holds one, in UTC. Only showing
-a time to a person, and reading one a person typed, uses a zone.
+Times are stored as instants: a `DateTime` column stores one in UTC. A zone
+only comes in when showing a time to a person or reading one they typed.
 
 ```toml
 [time]
@@ -23,27 +23,28 @@ let shown = timezone::show(ctx, r, post.published_at, "%d %B %Y, %H:%M")?
 let due = timezone::parse(ctx, r, "%Y-%m-%dT%H:%M", form.due)?
 ```
 
-`show` writes an instant by a strftime layout in the visitor's zone. `parse`
-reads text in the visitor's zone and returns the instant. A time the clock
-skips or repeats, at a change to or from summer time, is an error, not a
+`show` formats an instant with a strftime layout in the visitor's zone.
+`parse` reads text in the visitor's zone and returns the instant. A time the
+clock skips or repeats when summer time starts or ends is an error, not a
 guess.
 
 To store an instant, write it as RFC 3339 in UTC:
 `t.utc().format_rfc3339()?`. To read one back, `time::Time::parse_rfc3339(text)?`.
 
-| Function | Answers |
+| Function | Returns |
 |---|---|
 | `timezone::zone(ctx, r)` | The zone to show this visitor times in |
 | `timezone::site_zone(ctx)` | The site's zone |
 | `timezone::local(ctx, r, t)` | `t` in the visitor's zone |
-| `timezone::show(ctx, r, t, layout)` | `t` written in the visitor's zone |
-| `timezone::parse(ctx, r, layout, text)` | The instant `text` names in the visitor's zone |
+| `timezone::show(ctx, r, t, layout)` | `t` formatted in the visitor's zone |
+| `timezone::parse(ctx, r, layout, text)` | The instant `text` means in the visitor's zone |
 
 ## A Visitor's Zone
 
 List `timezone::app()` to let visitors choose. A form posts `zone`, an IANA
-name such as `America/Chicago`, and `next` to `/timezone/`. The choice is kept
-in the cookie `[time] cookie`, and an empty `zone` returns to the site's.
+name such as `America/Chicago`, and `next` to `/timezone/`. The choice is
+stored in the cookie `[time] cookie`, and an empty `zone` goes back to the
+site's zone.
 
 The admin site shows and reads times in the same zone.
 

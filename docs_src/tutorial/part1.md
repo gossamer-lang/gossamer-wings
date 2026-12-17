@@ -44,7 +44,7 @@ fn main() {
 ```
 
 `wings::main` reads `settings.toml` and runs the command the program was
-started with: serving the site, applying migrations, listing routes, and so on.
+started with, such as serving the site, applying migrations or listing routes.
 
 ## Run It
 
@@ -133,9 +133,9 @@ fn index(_r: http::Request, _ctx: Ctx) -> Result<http::Response, HttpError> {
 ```
 
 `urls::get("blog/", index, name: INDEX)` sends a `GET` of `/blog/` to `index`.
-A pattern has no leading `/`. The route's **name** is how the rest of the site
-builds its URL, so a URL can change in one place. Keep names in `pub const`s,
-so a typo is a compile error, not a broken link.
+A pattern has no leading `/`. The rest of the site builds URLs from the
+route's **name**, so a URL only changes in one place. Keep names in
+`pub const`s, so a typo is a compile error, not a broken link.
 
 The view returns `Result<http::Response, HttpError>`. `text(200, ...)` is a
 plain-text response. An error, such as `Err(HttpError::not_found())`, becomes
@@ -184,9 +184,9 @@ Then the template, `src/pages/templates/pages/index.html`:
 {{end}}
 ```
 
-The first line says the page extends `templates/base.html`, which holds the
-HTML around every page. The page fills the base's `title` and `content`
-blocks. `{{.title}}` writes the field `title`, escaped for HTML.
+The first line makes the page extend `templates/base.html`, the HTML that
+wraps every page. The page fills in the base's `title` and `content` blocks.
+`{{.title}}` writes the `title` field, escaped for HTML.
 
 ## Check the Routes
 
