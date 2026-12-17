@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <g id="wings">
+      <path d="M61 57C50 30 25 9 13 20C3 30 13 56 59 64Z" fill="none" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"/>
+      <path d="M60 67C40 66 22 79 27 96C32 111 53 101 61 74Z" fill="none" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"/>
+      <path d="M61 57C50 30 25 9 13 20C3 30 13 56 59 64Z" fill="#3b6fb6" stroke="#14171c" stroke-width="2.4" stroke-linejoin="round"/>
+      <path d="M60 67C40 66 22 79 27 96C32 111 53 101 61 74Z" fill="#5a8bcb" stroke="#14171c" stroke-width="2.4" stroke-linejoin="round"/>
+      <g fill="none" stroke="#c9d2dd" stroke-width="0.9" stroke-linecap="round" opacity="0.7">
+        <path d="M61 58Q40 36 19 22"/>
+        <path d="M60 60Q38 48 14 38"/>
+        <path d="M60 62Q42 58 22 54"/>
+        <path d="M60 69Q45 78 33 95"/>
+        <path d="M61 71Q53 84 47 100"/>
+      </g>
+      <circle cx="33" cy="93" r="3.4" fill="#e8833a" stroke="#14171c" stroke-width="1"/>
+      <circle cx="41" cy="99" r="2.8" fill="#e8833a" stroke="#14171c" stroke-width="1"/>
+    </g>
+  </defs>
+  <use href="#wings"/>
+  <use href="#wings" transform="matrix(-1 0 0 1 128 0)"/>
+  <path d="M63 44C61 34 55 27 49 27A2.5 2.5 0 1 0 51.5 29.5" fill="none" stroke="#14171c" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M65 44C67 34 73 27 79 27A2.5 2.5 0 1 1 76.5 29.5" fill="none" stroke="#14171c" stroke-width="1.8" stroke-linecap="round"/>
+  <ellipse cx="64" cy="66" rx="3.2" ry="19" fill="#14171c"/>
+  <ellipse cx="64" cy="70" rx="1.4" ry="12" fill="#6b7480"/>
+  <circle cx="64" cy="45.5" r="3.6" fill="#14171c"/>
+</svg>

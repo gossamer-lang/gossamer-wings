@@ -1,0 +1,105 @@
+// Where sessions are stored, as set by `[sessions] store`: `cookie` stores the
+// whole session in a cookie signed with the site's key; `database` stores it
+// in the `wings_sessions` table, with only its signed id in the cookie, so the
+// server can end sessions (for example, all sessions of a user whose password
+// changed). The database store needs `sessions::app()` in the project's apps,
+// for its table.
+use {
+    std::{errors, time}
+    std::encoding::json
+    sqlx
+    sqlx::migrate::{Migration, Step, Type, column}
+    sqlx::query
+    web::session
+    crate::{App, db}
+    crate::settings::Settings
+    crate::views::Site
+}
+
+/// The table the database store keeps sessions in.
+pub const TABLE: String = "wings_sessions"
+
+/// The session key for the user's id.
+pub const USER_KEY: String = "_auth_user"
+
+/// The app whose migration creates the database store's table.
+pub fn app() -> App {
+    App {
+        name: "sessions"
+        migrations: #[Migration {
+            id: "sessions.0001_initial"
+            steps: #[
+                Step::CreateTable(TABLE, #[column("id", Type::Id), column("key", Type::Text), column("data", Type::Text), column("user_id", Type::Int), column("expires", Type::Int)])
+                Step::Unique(TABLE, #["key"])
+                Step::CreateIndex(TABLE, "user_id")
+            ]
+        }]
+    }
+}
+
+/// Whether cookies are sent over HTTPS only: `[sessions] secure`, except in
+/// debug mode, where the development server uses HTTP.
+pub fn cookie_secure(settings: Settings) -> bool {
+    settings.sessions.secure && !settings.server.debug
+}
+
+/// The session cookie `site` sets.
+pub fn store(site: Frozen<Site>) -> session::Store {
+    let s = site.settings
+    session::Store { key: site.keys.session, cookie_name: s.sessions.cookie, secure: cookie_secure(s), max_age_secs: s.sessions.max_age_secs }
+}
+
+/// The session data in `text`, an object of strings; empty if there is
+/// none.
+pub fn decode(text: String) -> Map<String, String> {
+    if text == "" {
+        return {}
+    }
+    json::decode::<Map<String, String>>(text).unwrap_or({})
+}
+
+/// `data` as the text a store saves.
+pub fn encode(data: Map<String, String>) -> Result<String, errors::Error> {
+    json::encode(data)
+}
+
+/// Sessions stored in the `wings_sessions` table.
+pub struct Database {
+    pub pool: db::Pool
+}
+
+struct Row {
+    data: String = ""
+    expires: i64 = 0
+}
+
+impl session::Backend for Database {
+    fn load(&self, id: String) -> Result<Option<String>, errors::Error> {
+        let mut conn = self.pool.acquire()?
+        let row = sqlx::optional::<Row>(&mut conn, query::select(TABLE).columns(["data", "expires"]).where_eq("key", id))?
+        Ok(row.filter(|r| r.expires > time::now()).map(|r| r.data))
+    }
+
+    fn save(&self, id: String, data: String, expires_ms: i64) -> Result<(), errors::Error> {
+        let user = decode(data).get(USER_KEY).and_then(|v| v.to_i64()).unwrap_or(0)
+        let mut conn = self.pool.acquire()?
+        sqlx::exec(&mut conn, query::delete(TABLE).where_eq("key", id))?
+        sqlx::exec(&mut conn, query::insert(TABLE).set("key", id).set("data", data).set("user_id", user).set("expires", expires_ms))?
+        Ok(())
+    }
+
+    fn destroy(&self, id: String) -> Result<(), errors::Error> {
+        let mut conn = self.pool.acquire()?
+        sqlx::exec(&mut conn, query::delete(TABLE).where_eq("key", id))?
+        Ok(())
+    }
+}
+
+/// Ends every session of user `user_id` in the database store. The cookie
+/// store cannot end sessions; only changing the key does.
+pub fn end_for_user(site: Frozen<Site>, conn: &mut db::Db, user_id: i64) -> Result<(), errors::Error> {
+    if site.settings.sessions.store == "database" {
+        sqlx::exec(conn, query::delete(TABLE).where_eq("user_id", user_id))?
+    }
+    Ok(())
+}

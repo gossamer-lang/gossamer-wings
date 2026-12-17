@@ -1,0 +1,249 @@
+// Testing a site without a network socket: a `Client` sends requests to the
+// site's handler in the same process, keeps the cookies the site sets, and
+// adds the CSRF token to forms, as a browser would.
+//
+//     #[test]
+//     fn a_visitor_signs_in() -> Result<(), errors::Error> {
+//         let mut c = test::client(#[auth::app(), blog::app()])?
+//         let mut db = c.db()?
+//         auth::create_user(&mut db, "ada", "ada@example.com", "correct horse battery")?
+//         c.get("/accounts/login/")
+//         let r = c.post("/accounts/login/", #[("login", "ada"), ("password", "correct horse battery")])
+//         assert_eq(r.status, 303)
+//         Ok(())
+//     }
+//
+// Each client has a separate database: a new terndb folder, migrated with the
+// apps' migrations and deleted with the client. With the `postgres` feature
+// and `WINGS_TEST_POSTGRES_URL` set, it is instead a new schema in that
+// database, dropped with the client. Email is kept in memory, where
+// `sent_mail()` reads it.
+use {
+    std::{env, errors, fs, http}
+    std::crypto::rand
+    std::encoding::hex
+    std::net::url
+    sqlx
+    web::mail
+    crate::{App, Handler, db, handler, settings, site, uses_database}
+    crate::settings::Settings
+    crate::views::{Ctx, Site}
+}
+
+/// The host name in a test client's requests.
+pub const HOST: String = "testserver"
+
+/// A site under test, and the cookies a browser would keep.
+pub struct Client {
+    pub handler: Handler
+    cookies: Map<String, String> = {}
+    database: Option<TestDatabase> = None
+    cache: Option<fs::TempDir> = None
+}
+
+/// A database for one test: a new terndb folder, or, with the `postgres`
+/// feature, a new schema in `WINGS_TEST_POSTGRES_URL`. It is deleted when the
+/// last copy of the handle is dropped.
+pub struct TestDatabase {
+    folder: Option<fs::TempDir> = None
+    schema: String = ""
+    settings: Settings = Settings {}
+}
+
+impl Drop for TestDatabase {
+    fn drop(&mut self) {
+        if self.schema != "" && let Ok(mut conn) = db::open(self.settings) {
+            let _ = conn.execute(f"DROP SCHEMA {self.schema} CASCADE", #[])
+        }
+    }
+}
+
+/// Points `s` at a new, unmigrated database for one test. Keep the handle for
+/// as long as the test uses the database.
+pub fn database(s: &mut Settings) -> Result<TestDatabase, errors::Error> {
+    if db::DRIVER == "postgres" {
+        let schema = fresh_schema(s)?
+        return Ok(TestDatabase { schema, settings: *s })
+    }
+    let dir = fs::TempDir::new("wings-test")?
+    s.database.url = dir.path()
+    Ok(TestDatabase { folder: Some(dir) })
+}
+
+/// A client for a site made of `apps`, with `settings_toml` applied over the
+/// test defaults (debug mode, email in memory, a fixed key).
+pub fn client(apps: Vec<App>, settings_toml: String = "") -> Result<Client, errors::Error> {
+    let mut s = settings::parse(settings_toml, {})?
+    if s.secret.key == "" {
+        s.secret.key = "wings-test-key-wings-test-key-wings-test-key"
+    }
+    s.server.debug = true
+    s.mail.backend = "memory"
+    let mut held: Option<TestDatabase> = None
+    if uses_database(s, apps) {
+        held = Some(database(&mut s)?)
+        let mut all: Vec<sqlx::migrate::Migration> = #[]
+        for app in apps { all.extend(app.migrations) }
+        if !all.is_empty() {
+            db::register_drivers()
+            db::migrate(s, all)?
+        }
+    }
+    let mut cache_dir: Option<fs::TempDir> = None
+    if s.cache.enabled {
+        let dir = fs::TempDir::new("wings-cache")?
+        s.cache.dir = dir.path()
+        cache_dir = Some(dir)
+    }
+    Ok(Client { handler: handler(site(s, apps)?), database: held, cache: cache_dir })
+}
+
+// Creates a new schema in `WINGS_TEST_POSTGRES_URL` and points `s` at it.
+fn fresh_schema(s: &mut Settings) -> Result<String, errors::Error> {
+    let Some(base) = env::var("WINGS_TEST_POSTGRES_URL") else {
+        return Err(errors::new("wings::test: the postgres feature needs WINGS_TEST_POSTGRES_URL, a database the tests may create schemas in"))
+    }
+    let name = f"wings_test_{hex::encode(rand::bytes(6)?)}"
+    s.database.driver = "postgres"
+    s.database.url = base
+    db::register_drivers()
+    let mut conn = db::open(*s)?
+    conn.execute(f"CREATE SCHEMA {name}", #[])?
+    s.database.url = base + f" options='-c search_path={name}'"
+    Ok(name)
+}
+
+impl Client {
+    /// The site under test.
+    pub fn site(&self) -> Frozen<Site> {
+        self.handler.site
+    }
+
+    /// A context like the one a view gets, for calling the site's functions.
+    pub fn ctx(&self) -> Ctx {
+        Ctx { site: self.handler.site, params: #[] }
+    }
+
+    /// A connection to the client's database.
+    pub fn db(&self) -> Result<db::Db, errors::Error> {
+        self.ctx().db()
+    }
+
+    /// The emails the site sent, oldest first.
+    pub fn sent_mail(&self) -> Vec<mail::Message> {
+        self.handler.site.mailer.sent()
+    }
+
+    /// The value of the cookie `name` the site last set.
+    pub fn cookie(&self, name: String) -> Option<String> {
+        self.cookies.get(name)
+    }
+
+    /// The response to a `GET` of `target` (a path, with a query if any).
+    pub fn get(&mut self, target: String) -> http::Response {
+        self.send("GET", target, #[], "")
+    }
+
+    /// The response to a form `POST` of `fields` to `target`, with the CSRF
+    /// token from the site's cookie added if `fields` has none.
+    pub fn post(&mut self, target: String, fields: Vec<(String, String)>) -> http::Response {
+        let field = self.handler.site.settings.csrf.field
+        let mut all = fields
+        if !all.any(|(k, _)| k == field) && let Some(token) = self.cookie(self.handler.site.settings.csrf.cookie) {
+            all.push((field, token))
+        }
+        let body = all.map(|(k, v)| url::query_escape(k) + "=" + url::query_escape(v)).join("&")
+        self.send("POST", target, #[("Content-Type", "application/x-www-form-urlencoded")], body)
+    }
+
+    /// The response to a `GET` of `target` with extra `headers`.
+    pub fn get_with(&mut self, target: String, headers: Vec<(String, String)>) -> http::Response {
+        self.send("GET", target, headers, "")
+    }
+
+    /// The response to a `multipart/form-data` `POST` of `fields` and `files`
+    /// (each a field name, a file name and the bytes) to `target`, as a file
+    /// upload form sends it, with the CSRF token as a field.
+    pub fn post_files(&mut self, target: String, fields: Vec<(String, String)>, files: Vec<(String, String, Vec<u8>)>) -> http::Response {
+        let boundary = "wings-test-boundary"
+        let field = self.handler.site.settings.csrf.field
+        let mut all = fields
+        if !all.any(|(k, _)| k == field) && let Some(token) = self.cookie(self.handler.site.settings.csrf.cookie) {
+            all.push((field, token))
+        }
+        let mut body: Vec<u8> = #[]
+        for (name, value) in all {
+            body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".bytes())
+        }
+        for (name, filename, data) in files {
+            body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n".bytes())
+            body.extend(data)
+            body.extend("\r\n".bytes())
+        }
+        body.extend(f"--{boundary}--\r\n".bytes())
+        let path, query = target.split_once("?").unwrap_or((target, ""))
+        let mut r = http::Request { method: "POST", path, query, peer_addr: "127.0.0.1:50000" }
+        r.headers = #[("Host", HOST), ("Origin", f"http://{HOST}"), ("Content-Type", f"multipart/form-data; boundary={boundary}")]
+        r.raw_body = body
+        self.request(r)
+    }
+
+    /// The response to a `method` request to `target` with a JSON `body`,
+    /// with the CSRF token in its header.
+    pub fn json(&mut self, method: String, target: String, body: String) -> http::Response {
+        let mut headers = #[("Content-Type", "application/json")]
+        if let Some(token) = self.cookie(self.handler.site.settings.csrf.cookie) {
+            headers.push((self.handler.site.settings.csrf.header, token))
+        }
+        self.send(method, target, headers, body)
+    }
+
+    /// The response to `r`, sent with the client's cookies; any cookies the
+    /// response sets are kept.
+    pub fn request(&mut self, r: http::Request) -> http::Response {
+        let mut out = r
+        if !self.cookies.is_empty() {
+            out.headers.push(("Cookie", self.cookies.iter().map(|(k, v)| f"{k}={v}").join("; ")))
+        }
+        let response = http::Handler::serve(self.handler, out)
+        for (name, value) in response.headers {
+            if name.to_lowercase() == "set-cookie" {
+                self.keep(value)
+            }
+        }
+        response
+    }
+
+    fn send(&mut self, method: String, target: String, headers: Vec<(String, String)>, body: String) -> http::Response {
+        let path, query = target.split_once("?").unwrap_or((target, ""))
+        let mut all = #[("Host", HOST), ("Origin", f"http://{HOST}")]
+        all.extend(headers)
+        self.request(http::Request { method, path, query, headers: all, body, peer_addr: "127.0.0.1:50000" })
+    }
+
+    // Stores the cookie from a `Set-Cookie` header, or removes it if the
+    // header expires it.
+    fn keep(&mut self, header: String) {
+        let pair = header.split(";").first().unwrap_or("")
+        let Some((name, value)) = pair.split_once("=") else {
+            return
+        }
+        let expired = header.to_lowercase().contains("max-age=0")
+        if expired || value == "" {
+            let _ = self.cookies.remove(name.trim())
+        } else {
+            self.cookies[name.trim()] = value.trim()
+        }
+    }
+}
+
+/// A redirect's `Location` header; "" for any other response.
+pub fn location(r: http::Response) -> String {
+    header(r, "location")
+}
+
+/// The value of `r`'s header `name`, matched case-insensitively; "" if
+/// absent.
+pub fn header(r: http::Response, name: String) -> String {
+    r.headers.iter().find(|(k, _)| k.to_lowercase() == name.to_lowercase()).map(|(_, v)| v).unwrap_or("")
+}

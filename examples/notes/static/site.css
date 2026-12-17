@@ -1,0 +1,4 @@
+body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 40rem; line-height: 1.5; }
+nav { display: flex; gap: 1rem; align-items: center; }
+label { display: block; margin: 0.5rem 0; }
+textarea { width: 100%; min-height: 8rem; }

@@ -1,0 +1,17 @@
+{{/* extends "auth/base.html" */}}
+{{define "title"}}Choose a new password{{end}}
+{{define "content"}}
+<h1>Choose a new password</h1>
+{{if .invalid}}
+<p class="error">This link is invalid or has expired. <a href="{{.reset_url}}">Ask for a new one.</a></p>
+{{else}}
+<form method="post">
+<input type="hidden" name="{{.csrf_field}}" value="{{.csrf_token}}">
+<label>New password <input type="password" name="password" autocomplete="new-password" required></label>
+{{if .form.errors.password}}<p class="error">{{.form.errors.password}}</p>{{end}}
+<label>Again <input type="password" name="confirm" autocomplete="new-password" required></label>
+{{if .form.errors.confirm}}<p class="error">{{.form.errors.confirm}}</p>{{end}}
+<button type="submit">Save</button>
+</form>
+{{end}}
+{{end}}

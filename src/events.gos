@@ -1,0 +1,28 @@
+use std::slog
+
+/// A point in a request's handling that observers are notified of.
+pub enum Event {
+    /// A route matched the request: its name (or pattern), method, and path.
+    Matched { route: String, method: String, path: String }
+    /// The response was sent: the route's name ("" if none matched), the
+    /// status, and the time since the request arrived, in microseconds.
+    Answered { route: String, status: i64, micros: i64 }
+    /// The route's view returned an error.
+    Failed { route: String, error: String }
+    /// No route matched the request's path.
+    NotFound { method: String, path: String }
+}
+
+/// A function the site calls with every event, on the request's
+/// goroutine.
+pub type Observer = Fn(Event)
+
+/// An observer that writes one `slog` record per response and one per
+/// failure.
+pub fn log() -> Observer {
+    |e| match e {
+        Event::Answered { route, status, micros } => slog::info("wings: answered", "route", route, "status", status, "micros", micros)
+        Event::Failed { route, error } => slog::error("wings: view failed", "route", route, "error", error)
+        Event::Matched { .. } | Event::NotFound { .. } => ()
+    }
+}

@@ -1,0 +1,153 @@
+// The request state a route's policy needs: prepared before its view
+// (`open`) and saved after it (`close`).
+use {
+    std::{errors, http}
+    std::http::cookie
+    std::net::url
+    std::sync::MutexCell
+    web::{csrf, session}
+    crate::{auth, sessions}
+    crate::policy::RoutePlan
+    crate::views::{HttpError, Site, State, error_page}
+}
+
+/// Prepares what `plan` needs before the view runs: loads the session and its
+/// user, checks the CSRF token, and checks the user's sign-in and permission.
+/// A response instead means the request is refused: a 403 for a failed CSRF
+/// check or a missing permission, or a redirect to `[auth] login_url` for a
+/// visitor who is not signed in.
+pub fn open(site: Frozen<Site>, plan: RoutePlan, r: http::Request) -> Result<MutexCell<State>, http::Response> {
+    let mut st = State {}
+    if plan.session {
+        load_session(site, r, &mut st).map_err(|e| failed(site, r, e))?
+    }
+    if plan.csrf {
+        let config = csrf_config(site)
+        if let Err(e) = csrf::check(r, csrf::RouteAuth::CookieSession, config) {
+            return Err(error_page(site, r, HttpError { status: 403, message: f"{e}" }))
+        }
+        let existing = cookie_value(r, config.cookie_name)
+        if existing != "" && csrf::verify_token(existing, existing, config.key).is_ok() {
+            st.csrf_token = existing
+        } else {
+            st.csrf_token = csrf::issue_token(config.key).map_err(|e| failed(site, r, e))?
+            st.csrf_issued = true
+        }
+    }
+    if let Some(login) = plan.login {
+        let Some(user) = st.user else {
+            let next = if r.query == "" { r.path } else { f"{r.path}?{r.query}" }
+            let target = f"{site.settings.auth.login_url}?next={url::query_escape(next)}"
+            return Err(http::Response::text(303, "").with_header("Location", target))
+        }
+        if (login.staff && !user.is_staff) || (login.permission != "" && !user.has_perm(login.permission)) {
+            return Err(error_page(site, r, HttpError::forbidden()))
+        }
+    }
+    Ok(MutexCell::new(st))
+}
+
+/// `response` with the view's changes to `state` saved: the session written,
+/// moved to a new id, or ended, and the cookie for a new CSRF token.
+pub fn close(site: Frozen<Site>, r: http::Request, state: MutexCell<State>, response: http::Response) -> http::Response {
+    let st = state.get()
+    let mut out = response
+    if st.csrf_issued {
+        out = csrf::attach_cookie(out, st.csrf_token, csrf_config(site))
+    }
+    if !st.session_changed && !st.session_ended {
+        return out
+    }
+    match save_session(site, st, out) {
+        Ok(saved) => saved
+        Err(e) => failed(site, r, e)
+    }
+}
+
+fn load_session(site: Frozen<Site>, r: http::Request, st: &mut State) -> Result<(), errors::Error> {
+    let store = sessions::store(site)
+    if site.settings.sessions.store == "database" {
+        if let Some((id, data)) = session::load_from(store, backend(site)?, r)? {
+            st.session_id = id
+            st.session = sessions::decode(data)
+        }
+    } else if let Ok(data) = session::load(store, r) {
+        st.session = sessions::decode(data)
+    }
+    let Some(id) = st.session.get(sessions::USER_KEY).and_then(|v| v.to_i64()) else {
+        return Ok(())
+    }
+    let fingerprint = st.session.get(auth::HASH_KEY).unwrap_or("")
+    match auth::session_user(site, id, fingerprint)? {
+        Some(user) => st.user = Some(user)
+        None => {
+            // The user was deleted, deactivated, or changed their password
+            // since the session started, so the session is no longer signed
+            // in.
+            st.session = {}
+            st.session_ended = true
+        }
+    }
+    Ok(())
+}
+
+fn save_session(site: Frozen<Site>, st: State, response: http::Response) -> Result<http::Response, errors::Error> {
+    let store = sessions::store(site)
+    if site.settings.sessions.store != "database" {
+        if st.session_ended && st.session.is_empty() {
+            return Ok(session::clear(store, response))
+        }
+        return session::save(store, response, sessions::encode(st.session)?)
+    }
+    let b = backend(site)?
+    if st.session_ended && st.session.is_empty() {
+        if st.session_id == "" {
+            return Ok(session::clear(store, response))
+        }
+        return session::destroy_in(store, b, response, st.session_id)
+    }
+    let mut id = st.session_id
+    if st.session_renewed || id == "" {
+        if id != "" {
+            b.destroy(id)?
+        }
+        id = session::new_id()?
+    }
+    session::save_to(store, b, response, id, sessions::encode(st.session)?)
+}
+
+fn backend(site: Frozen<Site>) -> Result<sessions::Database, errors::Error> {
+    match site.pool {
+        Some(pool) => Ok(sessions::Database { pool })
+        None => Err(errors::new("wings: [sessions] store is database, but the site has no database; list wings::sessions::app()"))
+    }
+}
+
+/// The CSRF settings `site` uses to check requests.
+pub fn csrf_config(site: Frozen<Site>) -> csrf::Config {
+    let c = site.settings.csrf
+    csrf::Config {
+        key: site.keys.csrf
+        cookie_name: c.cookie
+        form_field: c.field
+        header_name: c.header
+        trusted_origins: c.trusted_origins
+        secure: sessions::cookie_secure(site.settings)
+    }
+}
+
+pub fn cookie_value(r: http::Request, name: String) -> String {
+    let mut found = ""
+    for (key, value) in r.headers {
+        if key.to_lowercase() == "cookie" {
+            for (n, v) in cookie::parse_cookie_header(value) {
+                if n == name { found = v }
+            }
+        }
+    }
+    found
+}
+
+fn failed(site: Frozen<Site>, r: http::Request, e: errors::Error) -> http::Response {
+    error_page(site, r, HttpError::from(e))
+}

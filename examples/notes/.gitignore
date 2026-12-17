@@ -1,0 +1,6 @@
+target/
+.gos-cache/
+project.lock
+data/
+media/
+dist/

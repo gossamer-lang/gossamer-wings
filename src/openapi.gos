@@ -1,0 +1,393 @@
+// The site's API as an OpenAPI 3.1 document, built from its routes: each
+// route's method and pattern, its `about` text, and its typed input
+// (`get_with::<In>`). `openapi::app()` serves the document and a page that
+// displays it:
+//
+//     wings::main(#[blog::app(), openapi::app(title: "Blog API", version: "1.0", paths: #["/api/"])])
+//
+// A route's captures are path parameters. Its other input fields are query
+// parameters for `GET` and `DELETE`, and the request body (JSON or a form)
+// for other methods. A route that accepts any method (`path`) is listed under
+// `GET` and `POST`.
+use {
+    std::{encoding::json, errors, http, html::template}
+    crate::App
+    crate::urls
+    crate::urls::{RouteDoc, Urls}
+    crate::views::{Ctx, HttpError, html_response}
+}
+
+/// The route that serves the document.
+pub const DOCUMENT: String = "openapi"
+/// The route that serves the page displaying it.
+pub const PAGE: String = "openapi-docs"
+
+/// What the document covers and where it is served.
+#[derive(Debug, PartialEq)]
+pub struct Info {
+    pub title: String = "API"
+    pub version: String = "0.1.0"
+    pub description: String = ""
+    /// Only routes whose paths start with one of these are listed (`/api/`);
+    /// every route if empty.
+    pub paths: Vec<String> = #[]
+}
+
+/// An app that serves the OpenAPI document of the site's routes at
+/// `GET {prefix}openapi.json`, and a page listing them at `GET {prefix}docs/`.
+pub fn app(title: String = "API", version: String = "0.1.0", description: String = "", paths: Vec<String> = #[], prefix: String = "") -> App {
+    let info = Info { title, version, description, paths }
+    App {
+        name: "openapi"
+        urls: #[
+            urls::get(prefix + "openapi.json", |_r, ctx| document_view(ctx, info), name: DOCUMENT)
+            urls::get(prefix + "docs/", |_r, ctx| page_view(ctx, info), name: PAGE)
+        ]
+    }
+}
+
+fn document_view(ctx: Ctx, info: Info) -> Result<http::Response, HttpError> {
+    let doc = document(ctx.site.urls, info, ctx.site.settings.sessions.cookie)?
+    Ok(http::Response::json(200, json::encode(doc)?))
+}
+
+/// The OpenAPI 3.1 document for the routes in `urls` that `info.paths`
+/// selects. `session_cookie` is the name of the session cookie, which routes
+/// that need a signed-in user read.
+pub fn document(urls: Urls, info: Info, session_cookie: String) -> Result<json::Value, errors::Error> {
+    let mut paths = json::Value::object()
+    let mut order: Vec<String> = #[]
+    for op in operations(urls, info) {
+        if !order.contains(op.path) {
+            order.push(op.path)
+            json::set(&mut paths, op.path, json::Value::object())
+        }
+        let mut item = json::get(paths, op.path).unwrap_or(json::Value::object())
+        json::set(&mut item, op.method, operation_json(op)?)
+        json::set(&mut paths, op.path, item)
+    }
+    let mut meta = obj(#[("title", text(info.title)), ("version", text(info.version))])
+    if info.description != "" {
+        json::set(&mut meta, "description", text(info.description))
+    }
+    let session = obj(#[("type", text("apiKey")), ("in", text("cookie")), ("name", text(session_cookie))])
+    Ok(obj(#[
+        ("openapi", text("3.1.0"))
+        ("info", meta)
+        ("paths", paths)
+        ("components", obj(#[("securitySchemes", obj(#[("session", session)]))]))
+    ]))
+}
+
+/// One method of one path, as listed in the document.
+#[derive(Debug, PartialEq)]
+pub struct Operation {
+    /// The lowercase method: `get`, `post`, `put`, `delete`.
+    pub method: String
+    /// The path with `{name}` for each capture: `/posts/{id}`.
+    pub path: String
+    pub id: String
+    pub summary: String
+    pub tag: String
+    pub params: Vec<Param>
+    /// The schema of the body; null for none.
+    pub body: json::Value
+    pub body_required: bool
+    /// Whether a signed-in user is needed, and which permission, if any.
+    pub login: bool
+    pub permission: String
+}
+
+/// A path or query parameter.
+#[derive(Debug, PartialEq)]
+pub struct Param {
+    pub name: String
+    /// `path` or `query`.
+    pub place: String
+    pub required: bool
+    pub schema: json::Value
+}
+
+/// Each operation of the routes in `urls` that `info.paths` selects, in
+/// route order.
+pub fn operations(urls: Urls, info: Info) -> Vec<Operation> {
+    let mut out: Vec<Operation> = #[]
+    for r in urls.documented() {
+        let path = path_of(r.pattern)
+        if r.name == DOCUMENT || r.name == PAGE || (!info.paths.is_empty() && !info.paths.any(|p| path.starts_with(p))) {
+            continue
+        }
+        let methods = match r.method {
+            "" => #["get", "post"]
+            other => #[other.to_lowercase()]
+        }
+        for method in methods {
+            out.push(operation(r, method, path))
+        }
+    }
+    out
+}
+
+// `pattern` as an OpenAPI path: with a leading `/`, and `{rest...}` as
+// `{rest}`.
+fn path_of(pattern: String) -> String {
+    "/" + pattern.trim_start_matches('/').replace("...}", "}")
+}
+
+fn captures_of(pattern: String) -> Vec<String> {
+    pattern.split("/").filter(|p| p.starts_with("{") && p.ends_with("}")).map(|p| p.substring(1, p.byte_len() - 1).trim_end_matches('.'))
+}
+
+fn operation(r: RouteDoc, method: String, path: String) -> Operation {
+    let captures = captures_of(r.pattern)
+    let properties = json::get(r.input, "properties")
+    let required = json::get(r.input, "required").and_then(|v| json::as_array(v)).unwrap_or(#[]).filter_map(|v| json::as_str(v))
+    let mut params: Vec<Param> = captures.map(|c| Param {
+        name: c
+        place: "path"
+        required: true
+        schema: properties.and_then(|p| json::get(p, c)).unwrap_or(obj(#[("type", text("string"))]))
+    })
+    let mut body = json::Value::Null
+    let mut body_required = false
+    if let Some(props) = properties {
+        let rest = json::entries(props).unwrap_or(#[]).filter(|(name, _)| !captures.contains(name))
+        if method == "get" || method == "delete" {
+            for (name, schema) in rest {
+                params.push(Param { name, place: "query", required: required.contains(name), schema })
+            }
+        } else if !rest.is_empty() {
+            let mut fields = json::Value::object()
+            let mut needed: Vec<json::Value> = #[]
+            for (name, schema) in rest {
+                if required.contains(name) { needed.push(text(name)) }
+                json::set(&mut fields, name, schema)
+            }
+            body_required = !needed.is_empty()
+            body = obj(#[("type", text("object")), ("properties", fields), ("required", json::Value::Array(needed))])
+        }
+    }
+    let login = r.policy.login
+    Operation {
+        method
+        path
+        id: if r.name != "" && (r.method != "" || method == "get") { r.name } else if r.name != "" { f"{r.name}-{method}" } else { f"{method}{path.replace("/", "-").replace("{", "").replace("}", "")}" }
+        summary: r.about
+        tag: r.app
+        params
+        body
+        body_required
+        login: login.is_some()
+        permission: login.map(|l| l.permission).unwrap_or("")
+    }
+}
+
+fn operation_json(op: Operation) -> Result<json::Value, errors::Error> {
+    let mut out = obj(#[("operationId", text(op.id))])
+    if op.summary != "" { json::set(&mut out, "summary", text(op.summary)) }
+    if op.tag != "" { json::set(&mut out, "tags", json::Value::Array(#[text(op.tag)])) }
+    if !op.params.is_empty() {
+        let params = op.params.map(|p| obj(#[("name", text(p.name)), ("in", text(p.place)), ("required", json::Value::Bool(p.required)), ("schema", p.schema)]))
+        json::set(&mut out, "parameters", json::Value::Array(params))
+    }
+    let mut responses = obj(#[("200", obj(#[("description", text("The answer"))]))])
+    if !json::is_null(op.body) {
+        let content = obj(#[
+            ("application/json", obj(#[("schema", op.body)]))
+            ("application/x-www-form-urlencoded", obj(#[("schema", op.body)]))
+        ])
+        json::set(&mut out, "requestBody", obj(#[("required", json::Value::Bool(op.body_required)), ("content", content)]))
+    }
+    if !json::is_null(op.body) || op.params.iter().any(|p| p.place == "query") || op.params.iter().any(|p| p.place == "path") {
+        json::set(&mut responses, "400", obj(#[("description", text("The request does not fit the input"))]))
+    }
+    if op.login {
+        json::set(&mut out, "security", json::Value::Array(#[obj(#[("session", json::Value::Array(#[]))])]))
+        json::set(&mut responses, "303", obj(#[("description", text("Not signed in: sent to the sign-in page"))]))
+        if op.permission != "" {
+            json::set(&mut out, "description", text(f"Needs the permission `{op.permission}`."))
+            json::set(&mut responses, "403", obj(#[("description", text("The user lacks the permission"))]))
+        }
+    }
+    json::set(&mut out, "responses", responses)
+    Ok(out)
+}
+
+fn text(s: String) -> json::Value {
+    json::Value::String(s)
+}
+
+fn obj(members: Vec<(String, json::Value)>) -> json::Value {
+    let mut out = json::Value::object()
+    for (key, value) in members { json::set(&mut out, key, value) }
+    out
+}
+
+// What the page shows for one parameter or body field.
+struct Field {
+    name: String
+    place: String
+    kind: String
+    required: bool
+}
+
+struct Shown {
+    method: String
+    path: String
+    summary: String
+    tag: String
+    login: bool
+    permission: String
+    fields: Vec<Field>
+}
+
+struct Listing {
+    title: String
+    version: String
+    description: String
+    document: String
+    operations: Vec<Shown>
+}
+
+fn kind_of(schema: json::Value) -> String {
+    match json::get(schema, "type").and_then(|t| json::as_str(t)) {
+        Some("array") => f"array of {kind_of(json::get(schema, "items").unwrap_or(json::Value::Null))}"
+        Some(t) => t
+        None => "any"
+    }
+}
+
+fn page_view(ctx: Ctx, info: Info) -> Result<http::Response, HttpError> {
+    let operations = operations(ctx.site.urls, info).map(|op| {
+        let mut fields = op.params.map(|p| Field { name: p.name, place: p.place, kind: kind_of(p.schema), required: p.required })
+        let needed = json::get(op.body, "required").and_then(|v| json::as_array(v)).unwrap_or(#[]).filter_map(|v| json::as_str(v))
+        for (name, schema) in json::get(op.body, "properties").and_then(|p| json::entries(p)).unwrap_or(#[]) {
+            fields.push(Field { name, place: "body", kind: kind_of(schema), required: needed.contains(name) })
+        }
+        Shown { method: op.method.to_uppercase(), path: op.path, summary: op.summary, tag: op.tag, login: op.login, permission: op.permission, fields }
+    })
+    let listing = Listing {
+        title: info.title
+        version: info.version
+        description: info.description
+        document: ctx.reverse(DOCUMENT)?
+        operations
+    }
+    let html = template::Template::parse(LISTING)?.render(json::to_value(listing)?)?
+    Ok(html_response(200, html))
+}
+
+const LISTING: String = """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.title}}</title>
+<style>
+body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 60em; padding: 1em 2em; color: #14171c; }
+h1 small { color: #6b7480; font-weight: normal; font-size: .6em; }
+.op { border: 1px solid #dde3ea; border-radius: 6px; margin: 1em 0; padding: .6em 1em; }
+.op h2 { font: 600 1em ui-monospace, monospace; margin: 0; }
+.method { display: inline-block; min-width: 4.5em; color: #fff; background: #3b6fb6; border-radius: 4px; padding: 0 .4em; margin-right: .6em; text-align: center; }
+.tag, .note { color: #6b7480; font-size: .9em; }
+table { border-collapse: collapse; margin-top: .4em; font-size: .9em; }
+td, th { text-align: left; padding: .15em 1.2em .15em 0; }
+code { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>{{.title}} <small>{{.version}}</small></h1>
+{{if .description}}<p>{{.description}}</p>{{end}}
+<p>The OpenAPI document: <a href="{{.document}}"><code>{{.document}}</code></a></p>
+{{range .operations}}<div class="op">
+<h2><span class="method">{{.method}}</span>{{.path}}</h2>
+{{if .summary}}<p>{{.summary}}</p>{{end}}
+<p class="note">{{if .tag}}<span class="tag">{{.tag}}</span>{{end}}{{if .login}} · needs a signed-in user{{if .permission}} with <code>{{.permission}}</code>{{end}}{{end}}</p>
+{{if .fields}}<table><tr><th>Name</th><th>In</th><th>Type</th><th>Required</th></tr>
+{{range .fields}}<tr><td><code>{{.name}}</code></td><td>{{.place}}</td><td>{{.kind}}</td><td>{{if .required}}yes{{else}}no{{end}}</td></tr>{{end}}
+</table>{{end}}
+</div>{{end}}
+</body>
+</html>
+"""
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{encoding::json, errors, http}
+        crate::{App, openapi, test, urls}
+        crate::policy::login_required
+        crate::views::{Ctx, HttpError}
+    }
+
+    struct NewPost {
+        title: String
+        body: String = ""
+        draft: Option<bool>
+    }
+
+    struct Listing {
+        page: i64 = 1
+        tag: String
+    }
+
+    fn create(_r: http::Request, _p: NewPost, _c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(201, "made"))
+    }
+
+    fn list(_r: http::Request, _l: Listing, _c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(200, "posts"))
+    }
+
+    fn show(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(200, "post"))
+    }
+
+    fn client() -> Result<test::Client, errors::Error> {
+        let blog = App {
+            name: "blog"
+            urls: urls::include("api/", #[
+                urls::post_with::<NewPost>("posts", create, name: "post-create", about: "Writes a post", policy: login_required(permission: "blog.write"))
+                urls::get_with::<Listing>("posts", list, name: "post-list", about: "Lists posts")
+                urls::get("posts/{id}", show, name: "post-show")
+            ])
+        }
+        let pages = App { name: "pages", urls: #[urls::get("about", show, name: "about")] }
+        test::client(#[blog, pages, openapi::app(title: "Blog", version: "2.0", paths: #["/api/"])])
+    }
+
+    fn at(doc: json::Value, pointer: String) -> json::Value {
+        json::pointer(doc, pointer).unwrap_or(json::Value::Null)
+    }
+
+    #[test]
+    fn the_document_describes_each_route_from_what_it_declares() -> Result<(), errors::Error> {
+        let mut c = client()?
+        let doc = json::parse(c.get("/openapi.json").body)?
+        assert_eq(json::as_str(at(doc, "/openapi")), Some("3.1.0"))
+        assert_eq(json::as_str(at(doc, "/info/title")), Some("Blog"))
+        assert(json::is_null(at(doc, "/paths/~1about")), "only routes under /api/ are listed")
+        assert_eq(json::as_str(at(doc, "/paths/~1api~1posts/post/summary")), Some("Writes a post"))
+        assert_eq(json::as_str(at(doc, "/paths/~1api~1posts/post/tags/0")), Some("blog"))
+        let body = at(doc, "/paths/~1api~1posts/post/requestBody/content/application~1json/schema")
+        assert_eq(json::as_str(at(body, "/properties/title/type")), Some("string"))
+        assert_eq(json::encode(at(body, "/required"))?, "[\"title\"]")
+        assert(!json::is_null(at(doc, "/paths/~1api~1posts/post/security")), "a route that needs a user says so")
+        assert_eq(json::as_str(at(doc, "/paths/~1api~1posts/get/parameters/1/name")), Some("tag"))
+        assert_eq(json::as_str(at(doc, "/paths/~1api~1posts/get/parameters/0/in")), Some("query"))
+        assert_eq(json::as_bool(at(doc, "/paths/~1api~1posts/get/parameters/0/required")), Some(false))
+        assert_eq(json::as_str(at(doc, "/paths/~1api~1posts~1{id}/get/parameters/0/in")), Some("path"))
+        Ok(())
+    }
+
+    #[test]
+    fn the_page_lists_the_operations() -> Result<(), errors::Error> {
+        let mut c = client()?
+        let page = c.get("/docs/")
+        assert(page.body.contains("<span class=\"method\">POST</span>/api/posts"), page.body)
+        assert(page.body.contains("Writes a post") && page.body.contains("blog.write"), page.body)
+        assert(page.body.contains("<code>/openapi.json</code>"), page.body)
+        Ok(())
+    }
+}

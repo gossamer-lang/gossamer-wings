@@ -1,0 +1,16 @@
+{{/* extends "base.html" */}}
+{{define "title"}}{{.t.notes}}{{end}}
+{{define "content"}}
+<h1>{{.t.notes}}</h1>
+{{range .notes}}<p><a href="{{.url}}">{{.title}}</a> <small>{{.author}}, {{.day}}</small></p>
+{{else}}<p>{{.t.none_yet}}</p>
+{{end}}
+{{if .newer}}<a href="{{.newer}}">{{.t.newer}}</a>{{end}} {{if .older}}<a href="{{.older}}">{{.t.older}}</a>{{end}}
+<h2>{{.t.new_note}}</h2>
+<form method="post" action="/">
+  <input type="hidden" name="{{.csrf_field}}" value="{{.csrf_token}}">
+  <label>{{.t.title}} <input name="title" value="{{.form.values.title}}"></label> <strong>{{.form.errors.title}}</strong>
+  <label>{{.t.body}} <textarea name="body">{{.form.values.body}}</textarea></label>
+  <button>{{.t.save}}</button>
+</form>
+{{end}}

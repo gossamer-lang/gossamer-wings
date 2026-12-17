@@ -1,0 +1,241 @@
+use {
+    std::http
+    std::http::middleware
+    crate::views::HttpError
+}
+
+/// Per-route options. Each part is off unless set, and a route that sets
+/// none has no extra cost.
+#[derive(Debug, PartialEq)]
+pub struct Policy {
+    /// `Cache-Control` on the route's responses.
+    pub cache: Option<middleware::CacheControl> = None
+    /// CORS headers on the route's responses, and the preflight response.
+    pub cors: Option<middleware::CorsConfig> = None
+    /// The std security headers preset.
+    pub security_headers: Option<middleware::SecurityHeaders> = None
+    /// `Strict-Transport-Security`.
+    pub hsts: Option<middleware::HstsConfig> = None
+    /// A per-client rate limit; over it, the response is a 429 with `Retry-After`.
+    pub rate_limit: Option<middleware::RateLimit> = None
+    /// The largest request body the route accepts; over it, the response is a 413.
+    pub max_body_bytes: Option<i64> = None
+    /// The route has a session, which its view reads and writes through `Ctx`.
+    pub session: Option<bool> = None
+    /// A request with an unsafe method (`POST`, `PUT`, `DELETE`, ...) must
+    /// send the CSRF token from the site's cookie, in the `[csrf] field` form
+    /// field or the `[csrf] header` header, and come from the site's origin;
+    /// otherwise the response is a 403. Templates get the token as `.csrf_token`.
+    pub csrf: Option<bool> = None
+    /// The route needs a signed-in user (and so a session); other visitors
+    /// are redirected to `[auth] login_url`.
+    pub login: Option<Login> = None
+}
+
+/// What a route requires of the user.
+#[derive(Debug, PartialEq)]
+pub struct Login {
+    /// A permission the user must have (`"blog.publish"`); empty for none.
+    pub permission: String = ""
+    /// Whether the user must be staff.
+    pub staff: bool = false
+}
+
+/// A policy that requires a signed-in user, and `permission` if given.
+pub fn login_required(permission: String = "", staff: bool = false) -> Policy {
+    Policy { login: Some(Login { permission, staff }), csrf: Some(true) }
+}
+
+/// `route`'s policy, with each part it leaves unset taken from `group`.
+pub fn merged(route: Policy, group: Policy) -> Policy {
+    Policy {
+        cache: route.cache.or(group.cache)
+        cors: route.cors.or(group.cors)
+        security_headers: route.security_headers.or(group.security_headers)
+        hsts: route.hsts.or(group.hsts)
+        rate_limit: route.rate_limit.or(group.rate_limit)
+        max_body_bytes: route.max_body_bytes.or(group.max_body_bytes)
+        session: route.session.or(group.session)
+        csrf: route.csrf.or(group.csrf)
+        login: route.login.or(group.login)
+    }
+}
+
+/// What a route's policy does on each request, computed once when the routes
+/// are built.
+pub struct RoutePlan {
+    /// The headers the policy adds to every response.
+    headers: Vec<(String, String)>
+    /// The CORS preflight response, when the policy sets `cors`.
+    preflight: Option<http::Response>
+    /// The rate limiter: a std middleware chain that responds 429 over the limit.
+    gate: Option<middleware::Chain>
+    /// The body limit in bytes; 0 for none.
+    max_body_bytes: i64
+    /// Whether the route has a session.
+    pub session: bool = false
+    /// Whether unsafe requests must send the CSRF token.
+    pub csrf: bool = false
+    /// What the route requires of the user, if anything.
+    pub login: Option<Login> = None
+}
+
+impl RoutePlan {
+    /// The response to a request the policy refuses before its view runs:
+    /// the rate limiter's 429, or a 413 for a body over the limit.
+    pub fn check(&self, r: http::Request) -> Option<Result<http::Response, HttpError>> {
+        if self.max_body_bytes > 0 && r.body.byte_len() > self.max_body_bytes {
+            return Some(Err(HttpError { status: 413, message: "request body too large" }))
+        }
+        if let Some(gate) = self.gate {
+            let answer = gate.serve(r)
+            if answer.status == 429 {
+                return Some(Ok(answer))
+            }
+        }
+        None
+    }
+
+    /// `response` with the policy's headers added.
+    pub fn finish(&self, response: http::Response) -> http::Response {
+        let mut out = response
+        for (name, value) in self.headers {
+            out = out.with_header(name, value)
+        }
+        out
+    }
+
+    /// The CORS preflight response, when the policy sets `cors`.
+    pub fn preflight(&self) -> Option<http::Response> {
+        self.preflight
+    }
+
+    /// Whether the request needs state prepared before the view: a session,
+    /// a CSRF check, or a user.
+    pub fn stateful(&self) -> bool {
+        self.session || self.csrf || self.login.is_some()
+    }
+}
+
+// A placeholder handler for building a policy's plan: the std middleware runs
+// around it once, and its response has no headers.
+struct Probe {}
+
+impl http::Handler for Probe {
+    fn serve(&self, _r: http::Request) -> http::Response {
+        http::Response::text(200, "")
+    }
+}
+
+fn probe_request(method: String, headers: Vec<(String, String)>) -> http::Request {
+    http::Request { method, path: "/", query: "", headers, body: "" }
+}
+
+/// The plan for `policy`; `None` when it sets nothing.
+pub fn plan_of(policy: Policy) -> Option<RoutePlan> {
+    if policy == Policy::default() {
+        return None
+    }
+    // The header middleware wraps `tag`, which changes only the body, so the
+    // plan keeps the headers the chain adds and ignores the body.
+    let mut chain = middleware::tag(Probe {})
+    if let Some(c) = policy.cache {
+        chain = middleware::cache_control(chain, c)
+    }
+    if let Some(s) = policy.security_headers {
+        chain = middleware::security_headers(chain, s)
+    }
+    if let Some(h) = policy.hsts {
+        chain = middleware::hsts(chain, h)
+    }
+    if let Some(c) = policy.cors {
+        chain = middleware::cors(chain, c)
+    }
+    let has_headers = policy.cache.is_some() || policy.security_headers.is_some() || policy.hsts.is_some() || policy.cors.is_some()
+    let headers = if has_headers { chain.serve(probe_request("GET", #[("Origin", "https://wings.invalid")])).headers } else { #[] }
+    let preflight = policy.cors.map(|_| {
+        chain.serve(probe_request("OPTIONS", #[("Origin", "https://wings.invalid"), ("Access-Control-Request-Method", "GET")]))
+    })
+    Some(RoutePlan {
+        headers
+        preflight
+        gate: policy.rate_limit.map(|l| middleware::rate_limit(Probe {}, l))
+        max_body_bytes: policy.max_body_bytes.unwrap_or(0)
+        session: policy.session.unwrap_or(false) || policy.login.is_some()
+        csrf: policy.csrf.unwrap_or(false)
+        login: policy.login
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, http}
+        std::http::middleware
+        super::{Policy, plan_of}
+    }
+
+    struct Page {}
+
+    impl http::Handler for Page {
+        fn serve(&self, _r: http::Request) -> http::Response {
+            http::Response::text(200, "page")
+        }
+    }
+
+    fn request(body: String) -> http::Request {
+        http::Request { method: "GET", path: "/", query: "", headers: #[], body }
+    }
+
+    fn sorted(headers: Vec<(String, String)>) -> Vec<(String, String)> {
+        let mut out = headers.map(|(k, v)| (k.to_lowercase(), v))
+        out.sort()
+        out
+    }
+
+    #[test]
+    fn an_empty_policy_has_no_plan() {
+        assert(plan_of(Policy {}).is_none())
+    }
+
+    #[test]
+    fn a_plan_adds_the_headers_the_std_chain_adds() -> Result<(), errors::Error> {
+        let policy = Policy { cache: Some(middleware::CacheControl::no_store()), hsts: Some(middleware::HstsConfig::safe_default()) }
+        let Some(plan) = plan_of(policy) else {
+            return Err(errors::new("a policy with headers has a plan"))
+        }
+        let ours = plan.finish(http::Response::text(200, "page"))
+        let std_chain = middleware::hsts(middleware::cache_control(Page {}, middleware::CacheControl::no_store()), middleware::HstsConfig::safe_default())
+        let theirs = std_chain.serve(request(""))
+        assert_eq(sorted(ours.headers), sorted(theirs.headers))
+        assert(ours.headers.len() == 2, f"{ours.headers}")
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_over_the_limit_is_a_413() -> Result<(), errors::Error> {
+        let Some(plan) = plan_of(Policy { max_body_bytes: Some(4) }) else {
+            return Err(errors::new("a body limit has a plan"))
+        }
+        assert(plan.check(request("hi")).is_none())
+        match plan.check(request("hello")) {
+            Some(Err(e)) => assert_eq(e.status, 413)
+            _ => assert(false, "a body over the limit is refused")
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_gate_answers_429_past_its_budget() -> Result<(), errors::Error> {
+        let Some(plan) = plan_of(Policy { rate_limit: Some(middleware::RateLimit::per_ip(2, 1)) }) else {
+            return Err(errors::new("a rate limit has a plan"))
+        }
+        assert(plan.check(request("")).is_none())
+        assert(plan.check(request("")).is_none())
+        match plan.check(request("")) {
+            Some(Ok(answer)) => assert_eq(answer.status, 429)
+            _ => assert(false, "past the budget the gate answers 429")
+        }
+        Ok(())
+    }
+}

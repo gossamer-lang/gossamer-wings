@@ -1,0 +1,85 @@
+use std::{crypto::sha256, errors, fs, http, http::static_files::FileServer, path}
+
+/// How many hex digits of the content hash a static URL includes.
+const HASH_DIGITS: i64 = 12
+
+/// A hash of every file under `dirs`, by path and content. It changes only
+/// when a file is added, removed, or changed.
+pub fn content_hash(dirs: Vec<String>) -> Result<String, errors::Error> {
+    let mut files: Vec<(String, String)> = #[]
+    for dir in dirs {
+        if !fs::exists(dir) {
+            continue
+        }
+        fs::walk_dir(dir, |entry| {
+            if entry.is_file {
+                files.push((entry.path.strip_prefix(dir).unwrap_or(entry.path).trim_start_matches('/'), entry.path))
+            }
+            Ok(())
+        })?
+    }
+    files.sort()
+    let mut digests = ""
+    for (rel, full) in files {
+        let mut bytes = rel.bytes()
+        bytes.push(0u8)
+        bytes.extend(fs::read(full)?)
+        digests += sha256::hex(bytes)
+    }
+    Ok(sha256::hex(digests.bytes()).substring(0, HASH_DIGITS))
+}
+
+/// The path every static URL starts with: `[static] url` between
+/// slashes.
+pub fn base(url: String) -> String {
+    "/" + url.trim_matches('/') + "/"
+}
+
+/// The prefix for static URLs: `[static] url` with `hash`.
+pub fn prefix(url: String, hash: String) -> String {
+    "/" + url.trim_matches('/') + "/" + hash + "/"
+}
+
+/// The response to a request under the static URL `url`: the file from the
+/// first folder in `dirs` that has it, cached forever, since a changed file
+/// gets a new hash. `None` if the path is not under `url`.
+pub fn serve(url: String, dirs: Vec<String>, r: http::Request) -> Option<http::Response> {
+    let base = base(url)
+    let rest = r.path.strip_prefix(base)?
+    // The segment after the prefix is a build's hash. Any hash serves the
+    // current file, so a page cached before a deploy still finds it.
+    let _, file = rest.split_once("/")?
+    if file == "" || file.split("/").any(|s| s == ".." || s == ".") {
+        return Some(http::Response::text(404, "not found"))
+    }
+    for dir in dirs {
+        if !fs::exists(path::join(dir, file)) {
+            continue
+        }
+        let mut inner = r
+        inner.path = "/" + file
+        return Some(match FileServer::new(dir, "").serve(inner) {
+            Ok(answer) => answer.with_header("Cache-Control", "public, max-age=31536000, immutable")
+            Err(e) => http::Response::text(500, f"static file {file}: {e}")
+        })
+    }
+    Some(http::Response::text(404, "not found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use {std::{errors, fs}, super::{content_hash, prefix}}
+
+    #[test]
+    fn the_hash_follows_the_files_content() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-static-")?
+        fs::write(dir.path() + "/a.css", "a{}".bytes())?
+        let first = content_hash(#[dir.path(), dir.path() + "/missing"])?
+        assert_eq(first.len(), 12)
+        assert_eq(content_hash(#[dir.path()])?, first)
+        fs::write(dir.path() + "/a.css", "a{color:red}".bytes())?
+        assert(content_hash(#[dir.path()])? != first)
+        assert_eq(prefix("/static/", "abc"), "/static/abc/")
+        Ok(())
+    }
+}

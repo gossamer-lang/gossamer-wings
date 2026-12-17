@@ -1,0 +1,80 @@
+// The site's email, sent through the mailer chosen in `[mail]`:
+//
+//     wings::mail::send(ctx, mail::Message { to: #[user.email], subject: "Welcome", text: body })?
+//
+// `from` defaults to `[mail] from`. The `memory` backend keeps every message
+// instead of sending it, so tests can read them (`ctx.site.mailer.sent()`).
+use {
+    std::errors
+    std::sync::MutexCell
+    web::mail
+    crate::settings::Settings
+    crate::views::Ctx
+}
+
+/// Where a site's email goes.
+pub enum Mailer {
+    Console
+    Files(String)
+    Memory(MutexCell<Vec<mail::Message>>)
+    Smtp(mail::Smtp)
+}
+
+/// The mailer described by `[mail]`.
+pub fn mailer(settings: Settings) -> Mailer {
+    let m = settings.mail
+    match m.backend {
+        "files" => Mailer::Files(m.dir)
+        "memory" => Mailer::Memory(MutexCell::new(#[]))
+        "smtp" => Mailer::Smtp(mail::Smtp {
+            host: m.host
+            port: m.port
+            username: m.username
+            password: m.password
+            security: match m.security {
+                "implicit" => mail::Security::Implicit
+                "plain" => mail::Security::Plain
+                _ => mail::Security::StartTls
+            }
+        })
+        _ => Mailer::Console
+    }
+}
+
+impl Mailer {
+    /// Sends `message`, or keeps it for a memory mailer.
+    pub fn send(&self, message: mail::Message) -> Result<(), errors::Error> {
+        match self {
+            Mailer::Console => mail::Console {}.send(message)
+            Mailer::Files(dir) => mail::Files { dir }.send(message)
+            Mailer::Memory(outbox) => {
+                mail::render(message)?
+                let _ = outbox.update(|mut kept| {
+                    kept.push(message)
+                    kept
+                })
+                Ok(())
+            }
+            Mailer::Smtp(relay) => relay.send(message)
+        }
+    }
+
+    /// The messages a memory mailer kept, oldest first; empty for other
+    /// mailers.
+    pub fn sent(&self) -> Vec<mail::Message> {
+        match self {
+            Mailer::Memory(outbox) => outbox.get()
+            _ => #[]
+        }
+    }
+}
+
+/// Sends `message` through the site's mailer, from `[mail] from` if it has no
+/// sender.
+pub fn send(ctx: Ctx, message: mail::Message) -> Result<(), errors::Error> {
+    let mut m = message
+    if m.from == "" {
+        m.from = ctx.site.settings.mail.from
+    }
+    ctx.site.mailer.send(m)
+}

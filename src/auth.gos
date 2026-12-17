@@ -1,0 +1,668 @@
+// Users, groups, and permissions, and the pages to sign in and out, reset a
+// forgotten password by email, and confirm a sign-in with an emailed code. A
+// project adds `auth::app()` to its apps: its migration creates the tables,
+// its routes are under `accounts/`, and a project can replace its default
+// pages with templates of the same names (`auth/login.html`, ...).
+//
+// A route requires a signed-in user with `policy: login_required()`, or a
+// permission with `login_required(permission: "blog.publish")`. A user has a
+// permission granted to them or to one of their groups; a superuser has every
+// permission.
+use {
+    std::{errors, fs, http, time}
+    std::crypto::{hmac, password, rand, sha256}
+    std::encoding::hex
+    sqlx
+    sqlx::migrate::{Migration, OnDelete, Step, Type, column}
+    sqlx::query
+    sqlx::query::Op
+    web::{base64url, form, mail, proxy, throttle, validate}
+    crate::{App, db, sessions, views}
+    crate::policy::{Policy, login_required}
+    crate::urls::path
+    crate::views::{Ctx, HttpError, Site, User, is_local_path, redirect, render}
+}
+
+/// The session key for a fingerprint of the user's password hash, so
+/// changing a password ends every older session.
+pub const HASH_KEY: String = "_auth_hash"
+
+// The session key for a sign-in waiting for its emailed code.
+const CHALLENGE_KEY: String = "_auth_challenge"
+// The session key for where to go after the emailed code is entered.
+const NEXT_KEY: String = "_auth_next"
+
+/// How long an emailed sign-in code stays valid.
+pub const CODE_TTL_MS: i64 = 5 * 60 * 1000
+/// How many wrong codes are allowed before a sign-in challenge ends.
+pub const CODE_ATTEMPTS: i64 = 3
+
+/// The time window for counting failed sign-ins and password-reset emails.
+pub const WINDOW_MS: i64 = 10 * 60 * 1000
+
+// A hash to check the password against when the user does not exist, so a
+// sign-in takes the same time either way.
+const NO_USER: String = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmE"
+
+// The default pages, embedded when Wings is built; a missing file fails the
+// build.
+const BASE_PAGE: String = comptime { fs::read_to_string("templates/auth/base.html").unwrap() }
+const LOGIN_PAGE: String = comptime { fs::read_to_string("templates/auth/login.html").unwrap() }
+const TWO_FACTOR_PAGE: String = comptime { fs::read_to_string("templates/auth/two_factor.html").unwrap() }
+const RESET_PAGE: String = comptime { fs::read_to_string("templates/auth/reset.html").unwrap() }
+const RESET_CONFIRM_PAGE: String = comptime { fs::read_to_string("templates/auth/reset_confirm.html").unwrap() }
+const TWO_FACTOR_SETTINGS_PAGE: String = comptime { fs::read_to_string("templates/auth/two_factor_settings.html").unwrap() }
+
+/// The app: its tables, its pages under `accounts/`, and default templates for
+/// those pages, which a project can replace with templates of the same names.
+pub fn app() -> App {
+    let auth_page = Policy { session: Some(true), csrf: Some(true) }
+    App {
+        name: "auth"
+        migrations: migrations()
+        urls: #[
+            path("accounts/login/", login_view, name: "auth-login", policy: auth_page)
+            path("accounts/logout/", logout_view, name: "auth-logout", policy: auth_page)
+            path("accounts/two-factor/", challenge_view, name: "auth-two-factor", policy: auth_page)
+            path("accounts/password/reset/", reset_view, name: "auth-reset", policy: auth_page)
+            path("accounts/password/reset/{token}/", reset_confirm_view, name: "auth-reset-confirm", policy: auth_page)
+            path("accounts/settings/two-factor/", two_factor_settings_view, name: "auth-two-factor-settings", policy: login_required())
+        ]
+        default_templates: #[
+            ("auth/base.html", BASE_PAGE)
+            ("auth/login.html", LOGIN_PAGE)
+            ("auth/two_factor.html", TWO_FACTOR_PAGE)
+            ("auth/reset.html", RESET_PAGE)
+            ("auth/reset_confirm.html", RESET_CONFIRM_PAGE)
+            ("auth/two_factor_settings.html", TWO_FACTOR_SETTINGS_PAGE)
+        ]
+    }
+}
+
+/// The tables `wings::auth` uses.
+pub fn migrations() -> Vec<Migration> {
+    #[Migration {
+        id: "auth.0001_initial"
+        steps: #[
+            Step::CreateTable("auth_users", #[
+                column("id", Type::Id), column("username", Type::Text).required(), column("email", Type::Text)
+                column("password", Type::Text), column("is_active", Type::Bool), column("is_staff", Type::Bool)
+                column("is_superuser", Type::Bool), column("two_factor", Type::Bool), column("created", Type::Int)
+            ])
+            Step::Unique("auth_users", #["username"])
+            Step::CreateIndex("auth_users", "email")
+            Step::CreateTable("auth_groups", #[column("id", Type::Id), column("name", Type::Text).required()])
+            Step::Unique("auth_groups", #["name"])
+            Step::CreateTable("auth_memberships", #[
+                column("id", Type::Id), column("user_id", Type::Int).required().references("auth_users", on_delete: OnDelete::Cascade)
+                column("group_id", Type::Int).required().references("auth_groups", on_delete: OnDelete::Cascade)
+            ])
+            Step::Unique("auth_memberships", #["user_id", "group_id"])
+            // A grant goes to a user or to a group, so the other column is NULL.
+            Step::CreateTable("auth_grants", #[
+                column("id", Type::Id), column("user_id", Type::Int).references("auth_users", on_delete: OnDelete::Cascade)
+                column("group_id", Type::Int).references("auth_groups", on_delete: OnDelete::Cascade), column("permission", Type::Text).required()
+            ])
+            Step::CreateTable("auth_tokens", #[
+                column("id", Type::Id), column("digest", Type::Text), column("kind", Type::Text)
+                column("user_id", Type::Int).required().references("auth_users", on_delete: OnDelete::Cascade)
+                column("code", Type::Text), column("expires", Type::Int), column("attempts", Type::Int)
+            ])
+            Step::Unique("auth_tokens", #["digest"])
+            Step::CreateTable("auth_failures", #[column("id", Type::Id), column("key", Type::Text), column("at", Type::Int)])
+            Step::CreateIndex("auth_failures", "key")
+            Step::CreateTable("auth_api_keys", #[
+                column("id", Type::Id), column("user_id", Type::Int).required().references("auth_users", on_delete: OnDelete::Cascade), column("name", Type::Text)
+                column("digest", Type::Text), column("created", Type::Int), column("last_used", Type::Int)
+            ])
+            Step::Unique("auth_api_keys", #["digest"])
+        ]
+    }]
+}
+
+/// A row of `auth_users`.
+#[derive(Debug, PartialEq)]
+pub struct Account {
+    pub id: i64 = 0
+    pub username: String = ""
+    pub email: String = ""
+    /// The Argon2id hash of the password; never the password itself.
+    pub password: String = ""
+    pub is_active: bool = false
+    pub is_staff: bool = false
+    pub is_superuser: bool = false
+    pub two_factor: bool = false
+}
+
+struct Grant {
+    permission: String = ""
+}
+
+struct Membership {
+    group_id: i64 = 0
+}
+
+struct Token {
+    id: i64 = 0
+    user_id: i64 = 0
+    code: String = ""
+    expires: i64 = 0
+    attempts: i64 = 0
+}
+
+struct ApiKey {
+    id: i64 = 0
+    user_id: i64 = 0
+}
+
+struct Id {
+    id: i64 = 0
+}
+
+// `response` with status `code`.
+fn status(response: http::Response, code: i64) -> http::Response {
+    let mut out = response
+    out.status = code
+    out
+}
+
+/// Creates an active user and returns its id. A username that is already
+/// taken is an error.
+pub fn create_user(conn: &mut db::Db, username: String, email: String, plain: String, is_staff: bool = false, is_superuser: bool = false) -> Result<i64, errors::Error> {
+    let name = username.trim()
+    if name == "" || name.contains(" ") {
+        return Err(errors::new("auth: a username is one word"))
+    }
+    let hash = password::hash(plain)?
+    let q = query::insert("auth_users")
+        .set("username", name).set("email", email.trim().to_lowercase()).set("password", hash)
+        .set("is_active", true).set("is_staff", is_staff || is_superuser).set("is_superuser", is_superuser)
+        .set("two_factor", false).set("created", time::now())
+    match sqlx::insert(conn, q) {
+        Ok(id) => Ok(id)
+        Err(e) if conn.is_unique_violation(e) => Err(errors::new(f"auth: the username {name} is taken"))
+        Err(e) => Err(e)
+    }
+}
+
+/// Replaces user `id`'s password.
+pub fn set_password(conn: &mut db::Db, id: i64, plain: String) -> Result<(), errors::Error> {
+    sqlx::exec(conn, query::update("auth_users").set("password", password::hash(plain)?).where_eq("id", id))?
+    Ok(())
+}
+
+/// Turns emailed sign-in codes on or off for user `id`.
+pub fn set_two_factor(conn: &mut db::Db, id: i64, on: bool) -> Result<(), errors::Error> {
+    sqlx::exec(conn, query::update("auth_users").set("two_factor", on).where_eq("id", id))?
+    Ok(())
+}
+
+/// The user whose username, or else email, is `login`.
+pub fn find_user(conn: &mut db::Db, login: String) -> Result<Option<Account>, errors::Error> {
+    let name = login.trim()
+    if let Some(a) = sqlx::optional::<Account>(conn, query::select("auth_users").where_eq("username", name))? {
+        return Ok(Some(a))
+    }
+    if !name.contains("@") {
+        return Ok(None)
+    }
+    sqlx::optional::<Account>(conn, query::select("auth_users").where_eq("email", name.to_lowercase()).limit(1))
+}
+
+/// User `id`.
+pub fn user_by_id(conn: &mut db::Db, id: i64) -> Result<Option<Account>, errors::Error> {
+    sqlx::optional::<Account>(conn, query::select("auth_users").where_eq("id", id))
+}
+
+/// The active user for `login`, if `plain` is their password.
+pub fn authenticate(conn: &mut db::Db, login: String, plain: String) -> Result<Option<Account>, errors::Error> {
+    match find_user(conn, login)? {
+        Some(a) => Ok(if a.is_active && password::verify(plain, a.password)? { Some(a) } else { None })
+        None => {
+            let _ = password::verify(plain, NO_USER)
+            Ok(None)
+        }
+    }
+}
+
+/// Creates a group and returns its id.
+pub fn create_group(conn: &mut db::Db, name: String) -> Result<i64, errors::Error> {
+    sqlx::insert(conn, query::insert("auth_groups").set("name", name))
+}
+
+/// The id of the group named `name`.
+pub fn group_id(conn: &mut db::Db, name: String) -> Result<Option<i64>, errors::Error> {
+    Ok(sqlx::optional::<Id>(conn, query::select("auth_groups").columns(["id"]).where_eq("name", name))?.map(|g| g.id))
+}
+
+/// Puts user `user_id` in group `group`.
+pub fn add_to_group(conn: &mut db::Db, user_id: i64, group: i64) -> Result<(), errors::Error> {
+    match sqlx::insert(conn, query::insert("auth_memberships").set("user_id", user_id).set("group_id", group)) {
+        Ok(_) => Ok(())
+        Err(e) if conn.is_unique_violation(e) => Ok(())
+        Err(e) => Err(e)
+    }
+}
+
+/// Grants `permission` to user `user_id`.
+pub fn grant(conn: &mut db::Db, user_id: i64, permission: String) -> Result<(), errors::Error> {
+    sqlx::insert(conn, query::insert("auth_grants").set("user_id", user_id).set("permission", permission))?
+    Ok(())
+}
+
+/// Grants `permission` to every member of group `group`.
+pub fn grant_group(conn: &mut db::Db, group: i64, permission: String) -> Result<(), errors::Error> {
+    sqlx::insert(conn, query::insert("auth_grants").set("group_id", group).set("permission", permission))?
+    Ok(())
+}
+
+/// The permissions user `user_id` has, directly and through their groups,
+/// sorted and without duplicates.
+pub fn permissions_of(conn: &mut db::Db, user_id: i64) -> Result<Vec<String>, errors::Error> {
+    let mut out: Vec<String> = sqlx::all::<Grant>(conn, query::select("auth_grants").columns(["permission"]).where_eq("user_id", user_id))?
+        .map(|g| g.permission)
+    for m in sqlx::all::<Membership>(conn, query::select("auth_memberships").columns(["group_id"]).where_eq("user_id", user_id))? {
+        out.extend(sqlx::all::<Grant>(conn, query::select("auth_grants").columns(["permission"]).where_eq("group_id", m.group_id))?.map(|g| g.permission))
+    }
+    out.sort()
+    Ok(out.dedup())
+}
+
+/// Account `a` as the request sees it. A superuser gets the permission `*`,
+/// so `has_perm` is true for every permission.
+pub fn user_of(conn: &mut db::Db, a: Account) -> Result<User, errors::Error> {
+    let mut permissions = if a.is_superuser { #["*"] } else { #[] }
+    permissions.extend(permissions_of(conn, a.id)?)
+    Ok(User { id: a.id, username: a.username, email: a.email, is_staff: a.is_staff, permissions })
+}
+
+/// The session's user, if they still exist, are active, and have the same
+/// password as when the session started.
+pub fn session_user(site: Frozen<Site>, id: i64, fingerprint: String) -> Result<Option<User>, errors::Error> {
+    let Some(pool) = site.pool else {
+        return Ok(None)
+    }
+    let mut conn = pool.acquire()?
+    let Some(a) = user_by_id(&mut conn, id)? else {
+        return Ok(None)
+    }
+    if !a.is_active || fingerprint != password_fingerprint(site, a.password) {
+        return Ok(None)
+    }
+    Ok(Some(user_of(&mut conn, a)?))
+}
+
+// A fingerprint of a password hash, keyed with the site's key. The session
+// stores it, so changing the password ends the session, and the hash itself
+// never leaves the database.
+fn password_fingerprint(site: Frozen<Site>, hash: String) -> String {
+    hex::encode(hmac::sha256_mac(site.keys.tokens, f"session:{hash}".bytes())).substring(0, 32)
+}
+
+/// Signs `a` in on this request's session, under a new session id.
+pub fn login(ctx: Ctx, a: Account) -> Result<(), errors::Error> {
+    ctx.renew_session()?
+    let _ = ctx.remove_session(CHALLENGE_KEY)
+    ctx.set_session(sessions::USER_KEY, a.id.to_string())?
+    ctx.set_session(HASH_KEY, password_fingerprint(ctx.site, a.password))?
+    let mut conn = ctx.db()?
+    ctx.set_user(Some(user_of(&mut conn, a)?))
+}
+
+/// Signs the request's user out and ends its session.
+pub fn logout(ctx: Ctx) -> Result<(), errors::Error> {
+    ctx.end_session()
+}
+
+/// Failed attempts stored in the `auth_failures` table, which all of a site's
+/// servers share.
+pub struct Failures {
+    pub pool: db::Pool
+}
+
+struct Failure {
+    at: i64 = 0
+}
+
+impl throttle::Store for Failures {
+    fn record(&self, key: String, at_ms: i64) -> Result<(), errors::Error> {
+        let mut conn = self.pool.acquire()?
+        sqlx::insert(&mut conn, query::insert("auth_failures").set("key", key).set("at", at_ms))?
+        Ok(())
+    }
+
+    fn count_since(&self, key: String, since_ms: i64) -> Result<i64, errors::Error> {
+        let mut conn = self.pool.acquire()?
+        sqlx::count(&mut conn, query::count("auth_failures").where_eq("key", key).filter("at", Op::Ge, since_ms))
+    }
+
+    fn clear(&self, key: String) -> Result<(), errors::Error> {
+        let mut conn = self.pool.acquire()?
+        sqlx::exec(&mut conn, query::delete("auth_failures").where_eq("key", key))?
+        Ok(())
+    }
+
+    fn prune(&self, before_ms: i64) -> Result<(), errors::Error> {
+        let mut conn = self.pool.acquire()?
+        sqlx::exec(&mut conn, query::delete("auth_failures").filter("at", Op::Lt, before_ms))?
+        Ok(())
+    }
+}
+
+fn limiter(ctx: Ctx) -> Result<throttle::Limiter<Failures>, errors::Error> {
+    let Some(pool) = ctx.site.pool else {
+        return Err(errors::new("auth: the site has no database"))
+    }
+    Ok(throttle::Limiter { store: Failures { pool }, window_ms: WINDOW_MS })
+}
+
+// The sign-in limits: the strictest on the (address, name) pair, so an
+// attacker elsewhere cannot lock the owner out of their account, and looser
+// ones on the address alone and the name alone, to catch attackers rotating
+// either.
+fn login_rules(ip: String, name: String) -> Vec<throttle::Rule> {
+    #[
+        throttle::Rule { key: f"login:{ip}:{name}", max: 5 }
+        throttle::Rule { key: f"login-ip:{ip}", max: 20 }
+        throttle::Rule { key: f"login-name:{name}", max: 50 }
+    ]
+}
+
+fn client_ip(ctx: Ctx, r: http::Request) -> String {
+    proxy::client_ip(r, proxy::Proxies { trusted: ctx.site.settings.server.trusted_proxies })
+}
+
+// `next` if it is a path on this site, otherwise the redirect setting, so a
+// sign-in link cannot send the user to another site.
+fn safe_next(ctx: Ctx, next: String) -> String {
+    if is_local_path(next) { next } else { ctx.site.settings.auth.redirect_url }
+}
+
+struct LoginForm {
+    login: String = ""
+    password: String = ""
+    next: String = ""
+}
+
+struct LoginPage {
+    form: form::View
+    next: String
+    error: String
+    reset_url: String
+}
+
+fn login_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let reset_url = ctx.reverse("auth-reset").unwrap_or("")
+    if r.method != "POST" {
+        let next = r.query_pairs.iter().find(|(k, _)| k == "next").map(|(_, v)| v).unwrap_or("")
+        return render::<LoginPage>(ctx, "auth/login.html", LoginPage { form: form::Form::<LoginForm> {}.view(), next, error: "", reset_url })
+    }
+    let f = form::bind::<LoginForm>(r)
+    let input = f.value.unwrap_or(LoginForm {})
+    let ip = client_ip(ctx, r)
+    let name = input.login.trim().to_lowercase()
+    let rules = login_rules(ip, name)
+    let limits = limiter(ctx)?
+    let now = time::now()
+    let page = |code: i64, error: String| {
+        render::<LoginPage>(ctx, "auth/login.html", LoginPage { form: f.view(["password"]), next: input.next, error, reset_url }).map(|p| status(p, code))
+    }
+    if limits.blocked(rules, now)? {
+        return page(429, "Too many failed attempts; try again in a few minutes.")
+    }
+    let mut conn = ctx.db()?
+    let Some(account) = authenticate(&mut conn, input.login, input.password)? else {
+        limits.record(rules, now)?
+        return page(400, "That username and password do not match.")
+    }
+    limits.clear(f"login:{ip}:{name}")?
+    let next = safe_next(ctx, input.next)
+    if account.two_factor && account.email != "" {
+        let challenge = start_challenge(ctx, &mut conn, account)?
+        ctx.renew_session()?
+        ctx.set_session(CHALLENGE_KEY, challenge)?
+        ctx.set_session(NEXT_KEY, next)?
+        return redirect(ctx.reverse("auth-two-factor")?)
+    }
+    login(ctx, account)?
+    redirect(next)
+}
+
+fn logout_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    if r.method == "POST" {
+        logout(ctx)?
+    }
+    redirect(ctx.site.settings.auth.redirect_url)
+}
+
+// A new token of `kind`: its text, and its digest keyed with the site's key.
+// The table stores only the digest, so a leaked table has no usable tokens.
+fn token_digest(site: Frozen<Site>, kind: String, token: String) -> String {
+    hex::encode(hmac::sha256_mac(site.keys.tokens, f"{kind}:{token}".bytes()))
+}
+
+fn new_token() -> Result<String, errors::Error> {
+    Ok(base64url::encode(rand::bytes(32)?))
+}
+
+// Six random digits, without the bias of a plain remainder.
+fn six_digits() -> Result<String, errors::Error> {
+    loop {
+        let b = rand::bytes(4)?
+        let n = (b[0] as i64) * 16_777_216 + (b[1] as i64) * 65_536 + (b[2] as i64) * 256 + (b[3] as i64)
+        if n < 4_294_000_000 {
+            return Ok(format("{:06}", n % 1_000_000))
+        }
+    }
+}
+
+// Starts a sign-in challenge for `a`: emails the code and returns the
+// challenge id for the session to store.
+fn start_challenge(ctx: Ctx, conn: &mut db::Db, a: Account) -> Result<String, errors::Error> {
+    let site = ctx.site
+    let challenge = new_token()?
+    let code = six_digits()?
+    sqlx::insert(conn, query::insert("auth_tokens")
+        .set("digest", token_digest(site, "challenge", challenge)).set("kind", "challenge").set("user_id", a.id)
+        .set("code", token_digest(site, "code", f"{challenge}:{code}")).set("expires", time::now() + CODE_TTL_MS).set("attempts", 0))?
+    crate::mail::send(ctx, mail::Message {
+        to: #[a.email]
+        subject: "Your sign-in code"
+        text: f"Your sign-in code is {code}. It works once, for five minutes.\n\nIf you did not try to sign in, change your password.\n"
+    })?
+    Ok(challenge)
+}
+
+struct CodeForm {
+    code: String = ""
+}
+
+struct CodePage {
+    error: String
+}
+
+fn challenge_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let Some(challenge) = ctx.session(CHALLENGE_KEY) else {
+        return redirect(ctx.reverse("auth-login")?)
+    }
+    if r.method != "POST" {
+        return render::<CodePage>(ctx, "auth/two_factor.html", CodePage { error: "" })
+    }
+    let site = ctx.site
+    let code = form::bind::<CodeForm>(r).value.unwrap_or(CodeForm {}).code.trim()
+    let mut conn = ctx.db()?
+    let digest = token_digest(site, "challenge", challenge)
+    let found = sqlx::optional::<Token>(&mut conn, query::select("auth_tokens").where_eq("digest", digest).where_eq("kind", "challenge"))?
+    let Some(t) = found.filter(|t| t.expires > time::now() && t.attempts < CODE_ATTEMPTS) else {
+        let _ = sqlx::exec(&mut conn, query::delete("auth_tokens").where_eq("digest", digest))
+        ctx.remove_session(CHALLENGE_KEY)?
+        return redirect(ctx.reverse("auth-login")?)
+    }
+    if token_digest(site, "code", f"{challenge}:{code}") != t.code {
+        sqlx::exec(&mut conn, query::update("auth_tokens").set("attempts", t.attempts + 1).where_eq("id", t.id))?
+        return render::<CodePage>(ctx, "auth/two_factor.html", CodePage { error: "That code is not right." }).map(|p| status(p, 400))
+    }
+    sqlx::exec(&mut conn, query::delete("auth_tokens").where_eq("id", t.id))?
+    let Some(account) = user_by_id(&mut conn, t.user_id)?.filter(|a| a.is_active) else {
+        return redirect(ctx.reverse("auth-login")?)
+    }
+    let next = ctx.session(NEXT_KEY).unwrap_or(ctx.site.settings.auth.redirect_url)
+    let _ = ctx.remove_session(NEXT_KEY)
+    login(ctx, account)?
+    redirect(safe_next(ctx, next))
+}
+
+struct ResetForm {
+    email: String = ""
+}
+
+struct ResetPage {
+    form: form::View
+    sent: bool
+    error: String
+}
+
+fn reset_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    if r.method != "POST" {
+        return render::<ResetPage>(ctx, "auth/reset.html", ResetPage { form: form::Form::<ResetForm> {}.view(), sent: false, error: "" })
+    }
+    let f = form::bind::<ResetForm>(r)
+    let email = f.value.unwrap_or(ResetForm {}).email.trim().to_lowercase()
+    if !email.contains("@") || email.byte_len() > 254 {
+        return render::<ResetPage>(ctx, "auth/reset.html", ResetPage { form: f.view(), sent: false, error: "Enter the email address on your account." }).map(|p| status(p, 400))
+    }
+    let limits = limiter(ctx)?
+    let now = time::now()
+    let rules = #[throttle::Rule { key: f"reset-ip:{client_ip(ctx, r)}", max: 5 }, throttle::Rule { key: f"reset-email:{email}", max: 3 }]
+    // The same response for every address, so the page does not reveal which
+    // have accounts; an email is sent only within the limits.
+    let sent = render::<ResetPage>(ctx, "auth/reset.html", ResetPage { form: f.view(), sent: true, error: "" })
+    if limits.blocked(rules, now)? {
+        return sent
+    }
+    limits.record(rules, now)?
+    let mut conn = ctx.db()?
+    if let Some(a) = find_user(&mut conn, email)?.filter(|a| a.is_active && a.email == email) {
+        let site = ctx.site
+        let token = new_token()?
+        sqlx::insert(&mut conn, query::insert("auth_tokens")
+            .set("digest", token_digest(site, "reset", token)).set("kind", "reset").set("user_id", a.id)
+            .set("code", "").set("expires", now + site.settings.auth.reset_ttl_secs * 1000).set("attempts", 0))?
+        let link = views::absolute(ctx, r, ctx.reverse("auth-reset-confirm", [("token", token)])?)
+        crate::mail::send(ctx, mail::Message {
+            to: #[a.email]
+            subject: "Reset your password"
+            text: f"Someone asked to reset the password of {a.username}. To choose a new one, open:\n\n{link}\n\nThe link works once, for {site.settings.auth.reset_ttl_secs / 60} minutes. If you did not ask, ignore this mail.\n"
+        })?
+    }
+    sent
+}
+
+struct NewPassword {
+    password: String = ""
+    confirm: String = ""
+}
+
+struct ConfirmPage {
+    form: form::View
+    invalid: bool
+    reset_url: String
+}
+
+fn reset_confirm_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let site = ctx.site
+    let reset_url = ctx.reverse("auth-reset").unwrap_or("")
+    let token = ctx.param("token").unwrap_or("")
+    let digest = token_digest(site, "reset", token)
+    let mut conn = ctx.db()?
+    let found = sqlx::optional::<Token>(&mut conn, query::select("auth_tokens").where_eq("digest", digest).where_eq("kind", "reset"))?
+    let Some(t) = found.filter(|t| t.expires > time::now()) else {
+        return render::<ConfirmPage>(ctx, "auth/reset_confirm.html", ConfirmPage { form: form::Form::<NewPassword> {}.view(), invalid: true, reset_url }).map(|p| status(p, 400))
+    }
+    if r.method != "POST" {
+        return render::<ConfirmPage>(ctx, "auth/reset_confirm.html", ConfirmPage { form: form::Form::<NewPassword> {}.view(), invalid: false, reset_url })
+    }
+    let mut f = form::bind::<NewPassword>(r)
+    let input = f.value.unwrap_or(NewPassword {})
+    f.errors.merge_with_prefix("", validate::password("password", input.password, validate::PasswordRules { min_len: site.settings.auth.password_min_len }))
+    if input.password != input.confirm {
+        f.add_error("confirm", "does not match")
+    }
+    if !f.errors.is_empty() {
+        return render::<ConfirmPage>(ctx, "auth/reset_confirm.html", ConfirmPage { form: f.view(["password", "confirm"]), invalid: false, reset_url }).map(|p| status(p, 400))
+    }
+    // The token is used up only once the new password is accepted, so a typo
+    // does not waste the link; using it ends all of the user's sessions.
+    sqlx::exec(&mut conn, query::delete("auth_tokens").where_eq("id", t.id))?
+    set_password(&mut conn, t.user_id, input.password)?
+    sessions::end_for_user(site, &mut conn, t.user_id)?
+    let Some(a) = user_by_id(&mut conn, t.user_id)? else {
+        return redirect(ctx.reverse("auth-login")?)
+    }
+    login(ctx, a)?
+    redirect(site.settings.auth.redirect_url)
+}
+
+struct TwoFactorForm {
+    enabled: bool = false
+}
+
+struct TwoFactorPage {
+    enabled: bool
+    error: String
+}
+
+fn two_factor_settings_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let Some(user) = ctx.user() else {
+        return Err(HttpError::forbidden())
+    }
+    let mut conn = ctx.db()?
+    let Some(a) = user_by_id(&mut conn, user.id)? else {
+        return Err(HttpError::forbidden())
+    }
+    if r.method != "POST" {
+        return render::<TwoFactorPage>(ctx, "auth/two_factor_settings.html", TwoFactorPage { enabled: a.two_factor, error: "" })
+    }
+    let on = form::bind::<TwoFactorForm>(r).value.unwrap_or(TwoFactorForm {}).enabled
+    if on && a.email == "" {
+        return render::<TwoFactorPage>(ctx, "auth/two_factor_settings.html", TwoFactorPage { enabled: false, error: "Add an email address to your account first." }).map(|p| status(p, 400))
+    }
+    set_two_factor(&mut conn, a.id, on)?
+    redirect(ctx.reverse("auth-two-factor-settings")?)
+}
+
+/// Issues an API key named `name` to user `user_id`, which agents use to call
+/// the site (`Authorization: Bearer <key>`). The key is returned only once;
+/// the table stores only its digest.
+pub fn create_api_key(conn: &mut db::Db, user_id: i64, name: String) -> Result<String, errors::Error> {
+    let key = "wk_" + base64url::encode(rand::bytes(32)?)
+    sqlx::insert(conn, query::insert("auth_api_keys")
+        .set("user_id", user_id).set("name", name).set("digest", sha256::hex(key.bytes()))
+        .set("created", time::now()).set("last_used", 0))?
+    Ok(key)
+}
+
+/// Revokes the API key `key`, and returns whether it existed.
+pub fn revoke_api_key(conn: &mut db::Db, key: String) -> Result<bool, errors::Error> {
+    Ok(sqlx::exec(conn, query::delete("auth_api_keys").where_eq("digest", sha256::hex(key.bytes())))? > 0)
+}
+
+/// The key's id and user, if `key` was issued by the site to an active
+/// user.
+pub fn user_for_key(site: Frozen<Site>, key: String) -> Result<Option<(i64, User)>, errors::Error> {
+    if !key.starts_with("wk_") {
+        return Ok(None)
+    }
+    let Some(pool) = site.pool else {
+        return Ok(None)
+    }
+    let mut conn = pool.acquire()?
+    let Some(k) = sqlx::optional::<ApiKey>(&mut conn, query::select("auth_api_keys").columns(["id", "user_id"]).where_eq("digest", sha256::hex(key.bytes())))? else {
+        return Ok(None)
+    }
+    let Some(a) = user_by_id(&mut conn, k.user_id)?.filter(|a| a.is_active) else {
+        return Ok(None)
+    }
+    sqlx::exec(&mut conn, query::update("auth_api_keys").set("last_used", time::now()).where_eq("id", k.id))?
+    Ok(Some((k.id, user_of(&mut conn, a)?)))
+}

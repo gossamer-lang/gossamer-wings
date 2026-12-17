@@ -1,0 +1,157 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  GOSSAMER_REPO: gossamer-lang/gossamer
+  # The toolchain release Wings requires.
+  GOSSAMER_VERSION: v0.93.1
+  RUSTUP_TOOLCHAIN: 1.95.0
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Ubuntu the release builds on, so the package step's glibc
+          # floor check sees the binary the release ships.
+          - name: Linux
+            os: ubuntu-22.04
+          - name: macOS
+            os: macos-15
+          - name: Windows
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install LLVM and the Gossamer toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # `llvm.sh` is the LLVM project's own apt repository installer; LLVM 22
+          # is the major rustc bundles and no Ubuntu archive carries it.
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 22
+          echo "GOS_LLVM_OPT=/usr/lib/llvm-22/bin/opt" >> "$GITHUB_ENV"
+          echo "GOS_LLC=/usr/lib/llvm-22/bin/llc" >> "$GITHUB_ENV"
+          curl -fsSL "https://raw.githubusercontent.com/${GOSSAMER_REPO}/main/scripts/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install LLVM and the Gossamer toolchain (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/${GOSSAMER_REPO}/main/scripts/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          brew install llvm@22
+          prefix="$(brew --prefix llvm@22)"
+          echo "GOS_LLVM_OPT=$prefix/bin/opt" >> "$GITHUB_ENV"
+          echo "GOS_LLC=$prefix/bin/llc" >> "$GITHUB_ENV"
+      - name: Install LLVM and the Gossamer toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download $env:GOSSAMER_VERSION --repo $env:GOSSAMER_REPO --pattern 'gos-*-windows-x86_64.zip' --dir "$env:RUNNER_TEMP\gos-dist"
+          Expand-Archive -Path (Get-ChildItem "$env:RUNNER_TEMP\gos-dist\*.zip").FullName -DestinationPath "$env:RUNNER_TEMP\gos-dist\gos"
+          $bin = (Get-ChildItem "$env:RUNNER_TEMP\gos-dist\gos" -Recurse -Filter gos.exe | Select-Object -First 1).DirectoryName
+          Add-Content $env:GITHUB_PATH $bin
+          & 'C:\msys64\usr\bin\pacman.exe' -S --noconfirm --needed mingw-w64-x86_64-llvm mingw-w64-x86_64-gcc
+          if ($LASTEXITCODE -ne 0) { throw "pacman failed (exit $LASTEXITCODE)" }
+          Add-Content $env:GITHUB_ENV "GOS_LLVM_OPT=C:\msys64\mingw64\bin\opt.exe"
+          Add-Content $env:GITHUB_ENV "GOS_LLC=C:\msys64\mingw64\bin\llc.exe"
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - run: gos --version
+
+      - name: Fetch the dependencies
+        run: gos fetch
+
+      - name: The library's version matches project.toml
+        if: runner.os == 'Linux'
+        run: |
+          version=$(awk -F'"' '/^version = / { print $2; exit }' project.toml)
+          grep -qx "pub const VERSION: String = \"$version\"" src/lib.gos ||
+            { echo "src/lib.gos VERSION is not $version" >&2; exit 1; }
+      - name: Format and lint
+        if: runner.os == 'Linux'
+        run: |
+          gos fmt --check .
+          gos lint .
+      - name: Check every release target, and the PostgreSQL build
+        if: runner.os == 'Linux'
+        run: |
+          for target in x86_64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-freebsd; do
+            echo "== $target"
+            gos check --target "$target" .
+          done
+          echo "== postgres"
+          gos check --no-default-features --features postgres .
+
+      - name: Unit and integration tests (VM)
+        run: gos test .
+      - name: Unit and integration tests (native)
+        run: gos test --native .
+
+      # The runner image carries PostgreSQL. Every test gets a schema of its own.
+      - name: Unit and integration tests on PostgreSQL (VM)
+        if: runner.os == 'Linux'
+        env:
+          WINGS_TEST_POSTGRES_URL: host=/var/run/postgresql dbname=wings_test
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres createuser --superuser "$USER"
+          sudo -u postgres createdb -O "$USER" wings_test
+          gos test --no-default-features --features postgres .
+          (cd examples/notes && gos fetch && gos test --features postgres .)
+
+      # A project as a user makes one: created by the wings command, then
+      # migrated, routed and checked by its own program.
+      - name: A new project migrates, routes and checks
+        run: |
+          gos build --bin wings --out-dir "$RUNNER_TEMP/wings-bin"
+          wings="$RUNNER_TEMP/wings-bin/wings"
+          [ -f "$wings.exe" ] && wings="$wings.exe"
+          "$wings" --version
+          cd "$RUNNER_TEMP"
+          "$wings" new smoke --wings "$GITHUB_WORKSPACE"
+          cd smoke
+          "$wings" startapp blog
+          "$wings" check
+          "$wings" migrate
+          "$wings" routes | tee routes.txt
+          grep -q "blog-index" routes.txt
+          "$wings" build
+          (cd dist/smoke-0.1.0 && ls && ! grep -q "debug = true" settings.toml)
+      - name: The example site (VM)
+        run: cd examples/notes && gos fetch && gos test .
+      - name: The example site (native)
+        run: cd examples/notes && gos test --native .
+
+      # The release package links and installs on the oldest glibc it targets.
+      - name: Release package
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/package.sh "$RUNNER_TEMP/dist"
+          tar -xzf "$RUNNER_TEMP"/dist/wings-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+          PREFIX="$RUNNER_TEMP/installed" sh "$RUNNER_TEMP"/wings-*-linux-x86_64/install.sh
+          "$RUNNER_TEMP/installed/bin/wings" --version

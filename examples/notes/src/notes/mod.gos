@@ -1,0 +1,55 @@
+// Notes anyone can read and signed-in people write, in English and German, on
+// terndb or PostgreSQL.
+use {
+    std::errors
+    sqlx::migrate::{Migration, Step, Type, column}
+    wings
+    wings::{i18n, settings::Settings}
+}
+
+/// Every message a page shows, one file per language in `locales/`.
+pub struct Messages {
+    pub notes: String
+    pub none_yet: String
+    pub new_note: String
+    pub title: String
+    pub body: String
+    pub save: String
+    pub delete: String
+    pub about: String
+    pub sign_in: String
+    pub sign_out: String
+    pub language: String
+    pub written: String
+    pub title_missing: String
+    pub newer: String
+    pub older: String
+}
+
+/// How the admin shows the notes.
+pub fn admin() -> wings::admin::Display {
+    wings::admin::Display { table: "notes", list: #["title", "author", "created"], search: #["title", "body"] }
+}
+
+pub fn app(settings: Settings) -> Result<wings::App, errors::Error> {
+    Ok(wings::App {
+        name: "notes"
+        urls: views::urls(i18n::load::<Messages>(settings, "locales")?)
+        migrations: migrations()
+        folders: #["locales", "pages"]
+    })
+}
+
+/// The notes table, one migration per change, in order. Both databases run it.
+pub fn migrations() -> Vec<Migration> {
+    #[Migration {
+        id: "notes.0001_initial"
+        steps: #[
+            Step::CreateTable("notes", #[
+                column("id", Type::Id), column("title", Type::Text), column("body", Type::Text)
+                column("author", Type::Text), column("created", Type::Int)
+            ])
+            Step::CreateIndex("notes", "created")
+        ]
+    }]
+}

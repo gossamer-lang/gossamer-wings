@@ -1,0 +1,71 @@
+// `wings mcp` over stdio against a project `wings new` writes: the
+// development tools listed and answering, the skill card served, and a
+// compile error reported as the tool's error until the source is fixed.
+
+use {
+    std::{env, errors, fs, path}
+    std::encoding::json
+    std::process::{Child, Command, Stdio}
+    wings::scaffold
+}
+
+fn exchange(server: Child, message: String) -> Result<json::Value, errors::Error> {
+    if !server.write_stdin(message + "\n") {
+        return Err(errors::new(f"wings mcp stopped reading: {server.read_stderr()}"))
+    }
+    let Some(line) = server.read_stdout_line()? else {
+        return Err(errors::new(f"wings mcp closed its output: {server.read_stderr()}"))
+    }
+    json::parse(line)
+}
+
+fn text_at(v: json::Value, pointer: String) -> String {
+    json::pointer(v, pointer).and_then(|x| json::as_str(x)).unwrap_or("")
+}
+
+fn call(server: Child, id: i64, tool: String) -> Result<json::Value, errors::Error> {
+    exchange(server, f"""{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{{}}}}}}""")
+}
+
+#[test]
+fn wings_mcp_serves_the_project_s_tools() -> Result<(), errors::Error> {
+    let checkout = env::current_dir()?
+    let dir = fs::TempDir::new("wings-mcp")?
+    let root = path::join(dir.path(), "site")
+    scaffold::new_project(root, "site", f"{{ path = \"{checkout}\" }}")?
+    // The toolchain running this test, which `gos` names in `GOS`.
+    let gos = env::var("GOS").unwrap_or("gos")
+    assert_eq(Command::new(gos).args(#["fetch"]).dir(root).status()?, 0, "gos fetch in the new project")
+    let server = Command::new(gos)
+        .args(#["run", "--bin", "wings", checkout, "mcp"])
+        .dir(root)
+        .stdin(Stdio::Piped)
+        .stdout(Stdio::Piped)
+        .stderr(Stdio::Piped)
+        .spawn()?
+    defer server.kill()
+
+    let init = exchange(server, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""")?
+    assert_eq(text_at(init, "/result/serverInfo/name"), "wings")
+    let list = exchange(server, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")?
+    let names = json::pointer(list, "/result/tools").and_then(|t| json::as_array(t)).unwrap_or(#[])
+        .map(|t| text_at(t, "/name"))
+    assert(names.contains("wings_routes"), f"{names}")
+    assert(names.contains("wings_startapp"), f"{names}")
+
+    let routes = call(server, 3, "wings_routes")?
+    assert_eq(text_at(routes, "/result/structuredContent/routes/0/pattern"), "/")
+    let card = exchange(server, """{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"wings://skill-card"}}""")?
+    assert(text_at(card, "/result/contents/0/text").starts_with("# Gossamer Wings"))
+
+    let views = path::join(root, "src/pages/views.gos")
+    let good = fs::read_to_string(views)?
+    fs::write(views, (good + "\nfn broken( {\n").bytes())?
+    let failed = call(server, 5, "wings_routes")?
+    assert_eq(json::pointer(failed, "/result/isError").and_then(|v| json::as_bool(v)), Some(true))
+    assert(text_at(failed, "/result/content/0/text").contains("error"), f"{failed}")
+    fs::write(views, good.bytes())?
+    let fixed = call(server, 6, "wings_routes")?
+    assert_eq(text_at(fixed, "/result/structuredContent/routes/0/pattern"), "/")
+    Ok(())
+}

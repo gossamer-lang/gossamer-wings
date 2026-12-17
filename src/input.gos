@@ -1,0 +1,462 @@
+use {
+    std::{http, http::form}
+    std::encoding::json
+    web::mcp
+    crate::views::HttpError
+}
+
+const JSON: String = "application/json"
+const FORM: String = "application/x-www-form-urlencoded"
+
+/// What decoding an `In` needs to know about it, computed once when a typed
+/// route is built (see `fields_of`).
+pub struct Fields<In> {
+    /// Each field, with the JSON type its text is parsed as.
+    kinds: Vec<(String, String)>
+    /// The fields a request must include.
+    required: Vec<String>
+    /// The JSON text of an `In` with placeholders in its required fields,
+    /// which a request's values replace; `None` if a field's type or key can
+    /// only be read by `decode_document`.
+    start: Option<String>
+    /// An `In` copied for a request that sets every field, overwriting all of
+    /// it. A request that leaves a field out decodes `start` instead, since a
+    /// default can be a call (`token: String = uuid::v4()`) that must run for
+    /// each request.
+    sample: Option<In>
+}
+
+/// The JSON Schema of `In` as a request fills it: a field with a default, or
+/// an `Option`, is optional.
+pub fn schema_of<In>() -> json::Value {
+    let mut schema = mcp::schema::<In>()
+    let fields = fields_of::<In>()
+    if fields.start.is_some() {
+        json::set(&mut schema, "required", json::to_value(fields.required).unwrap_or(json::Value::Array(#[])))
+    }
+    schema
+}
+
+/// The fields of `In`, for `decode`.
+pub fn fields_of<In>() -> Fields<In> {
+    let kinds = property_kinds(mcp::schema::<In>())
+    let mut placeholders: Vec<(String, String)> = #[]
+    let mut direct = true
+    for (name, ty) in typeInfo::<In>() {
+        match placeholder(ty) {
+            Some(text) => placeholders.push((name, text))
+            None => direct = false
+        }
+    }
+    if !direct {
+        return Fields { kinds, required: #[], start: None, sample: None }
+    }
+    // Only the decoder knows which fields have a default, so each field is
+    // left out in turn; the ones the decoder cannot do without are required.
+    let required = placeholders.filter(|(name, _)| {
+        json::decode::<In>(object_text(placeholders.filter(|(other, _)| other != name))).is_err()
+    })
+    let start = object_text(required)
+    let required = required.map(|(name, _)| name)
+    if !keeps_names::<In>(start) {
+        return Fields { kinds, required, start: None, sample: None }
+    }
+    Fields { kinds, required, start: Some(start), sample: sample_of::<In>(start) }
+}
+
+// The `In` that `start` decodes to, if writing to a copy leaves the original
+// unchanged. A type with `impl Drop` gives `None`, since its copies share one
+// value.
+fn sample_of<In>(start: String) -> Option<In> {
+    let sample = json::decode::<In>(start).ok()?
+    let texts = typeInfo::<In>().map(|(name, ty)| (name, if ty.contains("bool") { "true" } else { "1" }))
+    let written = overwrite::<In>(sample, texts, #[], |_name| true)?
+    if json::encode(sample).ok()? == json::encode(written).ok()? { None } else { Some(sample) }
+}
+
+// Whether `In` decodes from `start` and every field's JSON key is its name
+// (which `#[rename]` or `#[skip]` changes).
+fn keeps_names<In>(start: String) -> bool {
+    let Ok(value) = json::decode::<In>(start) else {
+        return false
+    }
+    let Ok(doc) = json::to_value(value) else {
+        return false
+    }
+    for (name, _ty) in typeInfo::<In>() {
+        if json::get(doc, name).is_none() {
+            return false
+        }
+    }
+    true
+}
+
+// The JSON placeholder for a field of type `ty` until a request's value
+// replaces it; `None` for a type `decode_text` cannot read.
+fn placeholder(ty: String) -> Option<String> {
+    match ty {
+        "i64" | "i32" | "f64" => Some("0")
+        "bool" => Some("false")
+        "String" => Some("\"\"")
+        "Option<i64>" | "Option<i32>" | "Option<f64>" | "Option<bool>" | "Option<String>" => Some("null")
+        _ => None
+    }
+}
+
+fn object_text(members: Vec<(String, String)>) -> String {
+    let body = members.map(|(name, value)| f"\"{name}\":{value}").join(",")
+    f"{{{body}}}"
+}
+
+/// Decodes `In` from the request: the route's captures, then the query, then
+/// the body (a JSON object, or a form's fields), taking each name from the
+/// first source that has it. A text value is parsed as the number or bool its
+/// field declares. A value that does not parse, a body that is not an object,
+/// and a value that does not decode each give a 400 that describes the
+/// problem.
+pub fn decode<In>(r: http::Request, params: Vec<(String, String)>, fields: Frozen<Fields<In>>) -> Result<In, HttpError> {
+    let content = if r.body == "" { "" } else { content_type(r) }
+    if content != JSON && content != FORM {
+        if let Some(value) = decode_text::<In>(params, r.query_pairs, fields) {
+            return Ok(value)
+        }
+    }
+    decode_document::<In>(r, params, fields.kinds, content)
+}
+
+// `In` with each field parsed from its text in the captures or the query.
+// `None` if a required field is missing or a value does not parse;
+// `decode_document` then writes the 400 message.
+fn decode_text<In>(params: Vec<(String, String)>, query: Vec<(String, String)>, fields: Frozen<Fields<In>>) -> Option<In> {
+    if let Some(sample) = fields.sample && let Some(value) = overwrite::<In>(sample, params, query, |_name| true) {
+        return Some(value)
+    }
+    overwrite::<In>(json::decode::<In>(fields.start?).ok()?, params, query, |name| fields.required.contains(name))
+}
+
+// `base` with each field found in the captures or the query parsed from its
+// text. `None` if a required field is missing or a value does not parse.
+fn overwrite<In>(base: In, params: Vec<(String, String)>, query: Vec<(String, String)>, required: Fn(String) -> bool) -> Option<In> {
+    let mut value = base
+    for (name, ty) in typeInfo::<In>() {
+        match text_of(params, query, name) {
+            None => if required(name) { return None }
+            Some(text) => match ty {
+                "i64" => field_of(value, name) = text.to_i64()?
+                "i32" => field_of(value, name) = text.to_i32()?
+                "f64" => field_of(value, name) = finite(text)?
+                "bool" => field_of(value, name) = text.to_bool()?
+                "String" => field_of(value, name) = text
+                "Option<i64>" => field_of(value, name) = Some(text.to_i64()?)
+                "Option<i32>" => field_of(value, name) = Some(text.to_i32()?)
+                "Option<f64>" => field_of(value, name) = Some(finite(text)?)
+                "Option<bool>" => field_of(value, name) = Some(text.to_bool()?)
+                "Option<String>" => field_of(value, name) = Some(text)
+                _ => return None
+            }
+        }
+    }
+    Some(value)
+}
+
+// The number in `text`. JSON has no NaN or infinity, so neither is accepted.
+fn finite(text: String) -> Option<f64> {
+    text.to_f64().filter(|n| n.abs() <= f64::MAX)
+}
+
+fn text_of(params: Vec<(String, String)>, query: Vec<(String, String)>, name: String) -> Option<String> {
+    for (key, text) in params {
+        if key == name { return Some(text) }
+    }
+    for (key, text) in query {
+        if key == name { return Some(text) }
+    }
+    None
+}
+
+// Decodes `In` through a JSON object built from the captures, the query, and
+// the body, whose media type is `content`.
+fn decode_document<In>(r: http::Request, params: Vec<(String, String)>, kinds: Vec<(String, String)>, content: String) -> Result<In, HttpError> {
+    let mut doc = json::Value::object(#[])
+    for (name, text) in params {
+        if json::get(doc, name).is_none() {
+            json::set(&mut doc, name, from_text(kinds, name, text)?)
+        }
+    }
+    for (name, text) in r.query_pairs {
+        if json::get(doc, name).is_none() {
+            json::set(&mut doc, name, from_text(kinds, name, text)?)
+        }
+    }
+    match content {
+        JSON => {
+            if r.body.trim() != "" {
+                let body = json::parse(r.body).map_err(|e| HttpError::bad_request(f"body: {e}"))?
+                let Some(members) = json::entries(body) else {
+                    return Err(HttpError::bad_request("body: expected a JSON object"))
+                }
+                for (name, value) in members {
+                    if json::get(doc, name).is_none() {
+                        json::set(&mut doc, name, value)
+                    }
+                }
+            }
+        }
+        FORM => {
+            let fields = form::Form::parse(r.body)
+            for (name, _) in kinds {
+                if form::has(fields, name) && json::get(doc, name).is_none() {
+                    json::set(&mut doc, name, from_text(kinds, name, form::get(fields, name))?)
+                }
+            }
+        }
+        _ => {}
+    }
+    json::from_value::<In>(doc).map_err(|e| HttpError::bad_request(f"{e}"))
+}
+
+// Each property in `schema`, with its JSON type.
+fn property_kinds(schema: json::Value) -> Vec<(String, String)> {
+    let properties = json::get(schema, "properties").and_then(|p| json::entries(p)).unwrap_or(#[])
+    properties.map(|(name, property)| (name, json::get(property, "type").and_then(|t| json::as_str(t)).unwrap_or("")))
+}
+
+// `text` as the value of `name`, parsed as the type the schema declares.
+fn from_text(kinds: Vec<(String, String)>, name: String, text: String) -> Result<json::Value, HttpError> {
+    let kind = kinds.iter().find(|(k, _)| k == name).map(|(_, kind)| kind).unwrap_or("")
+    Ok(match kind {
+        "integer" => json::Value::Int(text.to_i64().ok_or_else(|| HttpError::bad_request(f"{name}: expected an integer, found \"{text}\""))?)
+        "number" => json::Value::Float(text.to_f64().ok_or_else(|| HttpError::bad_request(f"{name}: expected a number, found \"{text}\""))?)
+        "boolean" => json::Value::Bool(text.to_bool().ok_or_else(|| HttpError::bad_request(f"{name}: expected true or false, found \"{text}\""))?)
+        _ => json::Value::String(text)
+    })
+}
+
+// The request's media type, without parameters, lowercase.
+fn content_type(r: http::Request) -> String {
+    r.header_value("content-type").split(";").first().unwrap_or("").trim().to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, http, sync}
+        super::{Fields, content_type, decode, decode_document, fields_of}
+    }
+
+    struct Post {
+        id: i64
+        page: i64 = 1
+        title: String = ""
+        draft: bool = false
+    }
+
+    fn frozen_fields<In>() -> Frozen<Fields<In>> { Frozen::new(fields_of::<In>()) }
+
+    fn request(query: String, content_type: String, body: String) -> http::Request {
+        let headers = if content_type == "" { #[] } else { #[("Content-Type", content_type)] }
+        http::Request { method: "POST", path: "/posts/7", query, headers, body }
+    }
+
+    fn post(r: http::Request, params: Vec<(String, String)>) -> Result<Post, errors::Error> {
+        decode::<Post>(r, params, frozen_fields::<Post>()).map_err(|e| errors::new(f"{e.status}: {e.message}"))
+    }
+
+    #[test]
+    fn captures_query_and_json_body_fill_one_struct() -> Result<(), errors::Error> {
+        let p = post(request("page=3", "application/json", "{\"title\": \"hi\", \"draft\": true}"), #[("id", "7")])?
+        assert_eq(p.id, 7)
+        assert_eq(p.page, 3)
+        assert_eq(p.title, "hi")
+        assert(p.draft)
+        Ok(())
+    }
+
+    #[test]
+    fn the_path_wins_over_the_query_and_the_body() -> Result<(), errors::Error> {
+        let p = post(request("id=8", "application/json", "{\"id\": 9}"), #[("id", "7")])?
+        assert_eq(p.id, 7)
+        Ok(())
+    }
+
+    #[test]
+    fn a_query_number_reads_from_text() -> Result<(), errors::Error> {
+        let p = post(request("page=12&draft=true", "", ""), #[("id", "1")])?
+        assert_eq(p.page, 12)
+        assert(p.draft)
+        Ok(())
+    }
+
+    #[test]
+    fn a_number_that_does_not_parse_is_a_400_naming_the_field() {
+        match decode::<Post>(request("page=two", "", ""), #[("id", "1")], frozen_fields::<Post>()) {
+            Err(e) => {
+                assert_eq(e.status, 400)
+                assert(e.message.contains("page"), e.message)
+            }
+            Ok(_) => assert(false, "a page that is not a number is refused")
+        }
+    }
+
+    #[test]
+    fn a_form_body_fills_fields() -> Result<(), errors::Error> {
+        let p = post(request("", "application/x-www-form-urlencoded; charset=utf-8", "title=hello+there&page=4"), #[("id", "2")])?
+        assert_eq(p.title, "hello there")
+        assert_eq(p.page, 4)
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_field_with_a_default_takes_it() -> Result<(), errors::Error> {
+        let p = post(request("", "", ""), #[("id", "3")])?
+        assert_eq(p.page, 1)
+        assert_eq(p.title, "")
+        assert(!p.draft)
+        Ok(())
+    }
+
+    struct Mixed {
+        id: i64
+        small: Option<i32>
+        ratio: f64 = 0.5
+        on: Option<bool>
+        name: String = "none"
+        note: Option<String>
+    }
+
+    struct Renamed {
+        #[rename("from")]
+        sender: String = "nobody"
+    }
+
+    struct Listed {
+        id: i64
+        tags: Vec<String> = #[]
+    }
+
+    // What `decode` returns for `query`, and what the document decoder
+    // returns.
+    fn both(query: String) -> (String, String) {
+        let r = request(query, "", "")
+        let fields = frozen_fields::<Mixed>()
+        let direct = decode::<Mixed>(r, #[], fields)
+        let document = decode_document::<Mixed>(r, #[], fields.kinds, content_type(r))
+        (f"{direct:?}", f"{document:?}")
+    }
+
+    #[test]
+    fn plain_fields_are_read_without_a_document() {
+        let fields = frozen_fields::<Mixed>()
+        assert_eq(fields.required, #["id"])
+        assert_eq(fields.start, Some("{\"id\":0}"))
+        assert_eq(frozen_fields::<Post>().required, #["id"])
+    }
+
+    #[test]
+    fn a_renamed_or_listed_field_is_left_to_the_document() -> Result<(), errors::Error> {
+        assert(frozen_fields::<Renamed>().start.is_none())
+        assert(frozen_fields::<Listed>().start.is_none())
+        let m = decode::<Renamed>(request("from=ada", "", ""), #[], frozen_fields::<Renamed>()).map_err(|e| errors::new(e.message))?
+        assert_eq(m.sender, "ada")
+        Ok(())
+    }
+
+    #[test]
+    fn text_decodes_to_what_the_document_does() {
+        let queries = [
+            "id=7"
+            "id=7&small=-3&ratio=2.25&on=true&name=ada&note=hi+there"
+            "id=1&id=2"
+            "id=7&other=9"
+            "id=7&name=&note="
+            "id=7&small=2147483648"
+            "id=7&small="
+            "id=7&ratio=1e3"
+            "id=7&ratio=x"
+            "id=7&ratio=nan"
+            "id=7&on=yes"
+            "id="
+            "id=+7"
+            "id=%207"
+            "name=ada"
+            ""
+        ]
+        for query in queries {
+            let direct, document = both(query)
+            assert_eq(direct, document, query)
+        }
+    }
+
+    static MADE: sync::AtomicI64 = sync::AtomicI64::new(0)
+
+    fn numbered() -> i64 {
+        MADE.fetch_add(1)
+    }
+
+    struct Numbered {
+        id: i64
+        serial: i64 = numbered()
+    }
+
+    struct Handle {
+        id: i64
+        name: String = "none"
+    }
+
+    impl Drop for Handle {
+        fn drop(&mut self) {}
+    }
+
+    fn from_query<In>(query: String, fields: Frozen<Fields<In>>) -> Result<In, errors::Error> {
+        decode::<In>(request(query, "", ""), #[], fields).map_err(|e| errors::new(e.message))
+    }
+
+    // One test, since tests run in parallel and each `Numbered` is counted.
+    #[test]
+    fn defaults_are_built_only_for_a_request_that_leaves_one_out() -> Result<(), errors::Error> {
+        let fields = frozen_fields::<Numbered>()
+        let before = MADE.load()
+        assert_eq(from_query::<Numbered>("id=1&serial=70", fields)?.serial, 70)
+        assert_eq(from_query::<Numbered>("serial=80&id=2", fields)?.serial, 80)
+        assert_eq(MADE.load(), before)
+        let first = from_query::<Numbered>("id=3", fields)?.serial
+        let second = from_query::<Numbered>("id=4", fields)?.serial
+        assert(first != second, f"both requests got {first}")
+        Ok(())
+    }
+
+    #[test]
+    fn inputs_with_a_drop_are_separate_per_request() -> Result<(), errors::Error> {
+        let fields = frozen_fields::<Handle>()
+        let ada = from_query::<Handle>("id=1&name=ada", fields)?
+        let bob = from_query::<Handle>("id=2&name=bob", fields)?
+        assert_eq((ada.id, ada.name), (1, "ada"))
+        assert_eq((bob.id, bob.name), (2, "bob"))
+        Ok(())
+    }
+
+    #[test]
+    fn the_first_content_type_is_read_in_any_case() {
+        let mut r = request("", "", "")
+        assert_eq(content_type(r), "")
+        r.headers = #[("Accept", "text/html"), ("CONTENT-TYPE", " Application/JSON ; charset=utf-8"), ("content-type", "text/plain")]
+        assert_eq(content_type(r), "application/json")
+        r.headers = #[("content-typo", "text/html"), ("content-type", "application/x-www-form-urlencoded")]
+        assert_eq(content_type(r), "application/x-www-form-urlencoded")
+    }
+
+    #[test]
+    fn a_body_of_another_type_is_left_to_the_view() -> Result<(), errors::Error> {
+        let p = post(request("page=2", "text/plain", "20"), #[("id", "3")])?
+        assert_eq(p.page, 2)
+        Ok(())
+    }
+
+    #[test]
+    fn a_json_body_that_is_no_object_is_a_400() {
+        match decode::<Post>(request("", "application/json", "20"), #[("id", "1")], frozen_fields::<Post>()) {
+            Err(e) => assert_eq(e.message, "body: expected a JSON object")
+            Ok(_) => assert(false, "a bare number is refused")
+        }
+    }
+}

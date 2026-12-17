@@ -1,0 +1,306 @@
+use std::{encoding::json, errors, fs, html::template, path, strings, sync::MutexCell}
+
+/// The comment a template starts with to extend another:
+/// `{{/* extends "base.html" */}}`. The base's text comes first, so the
+/// child's `define` blocks, read later, replace the base's blocks of the same
+/// name.
+const EXTENDS_OPEN: String = "{{/* extends \""
+
+/// Templates looked up by name in a list of folders; the first folder that has
+/// the name wins.
+pub struct Templates {
+    dirs: Vec<String>
+    /// Read every template from disk at each render, for development.
+    reload: bool
+    /// Templates given as text, checked before the folders; a release build
+    /// embeds its templates here.
+    embedded: Map<String, String>
+    /// Templates included with an app, checked after every folder, so a
+    /// project can override one with a file of the same name.
+    defaults: Map<String, String> = {}
+    cache: MutexCell<Map<String, String>>
+}
+
+/// Templates looked up in `dirs`, in order; with `reload`, they are read again
+/// on every render.
+pub fn new(dirs: Vec<String>, reload: bool) -> Templates {
+    Templates { dirs, reload, embedded: {}, cache: MutexCell::new({}) }
+}
+
+impl Templates {
+    /// Uses `text` for `name` instead of a folder, as a release build that
+    /// embeds its templates does.
+    pub fn embed(&mut self, name: String, text: String) {
+        self.embedded[name] = text
+    }
+
+    /// Uses `text` for `name` if no folder has it: an app's page, which a
+    /// project can override.
+    pub fn fallback(&mut self, name: String, text: String) {
+        self.defaults[name] = text
+    }
+
+    /// Every template in the folders and the embedded set, as `(name,
+    /// folder)`: the name a view renders it by, and where it is read from
+    /// (`embedded` for an embedded template). A name in two folders is listed
+    /// once, from the folder searched first.
+    pub fn names(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self.embedded.keys().map(|k| (k, "embedded"))
+        for dir in self.dirs {
+            for file in files_under(dir) {
+                let name = file.strip_prefix(dir + "/").unwrap_or(file)
+                if !out.iter().any(|(n, _)| n == name) {
+                    out.push((name, dir))
+                }
+            }
+        }
+        for name in self.defaults.keys() {
+            if !out.iter().any(|(n, _)| n == name) {
+                out.push((name, "default"))
+            }
+        }
+        out.sort()
+        out
+    }
+
+    /// Whether a template named `name` exists.
+    pub fn has(&self, name: String) -> bool {
+        self.embedded.contains_key(name) || self.find(name).is_some() || self.defaults.contains_key(name)
+    }
+
+    fn find(&self, name: String) -> Option<String> {
+        if name.contains("..") {
+            return None
+        }
+        self.dirs.map(|d| path::join(d, name)).iter().find(|p| fs::exists(p))
+    }
+
+    /// The text of the template `name` by itself.
+    fn source(&self, name: String) -> Result<String, errors::Error> {
+        if let Some(text) = self.embedded.get(name) {
+            return Ok(text)
+        }
+        if !self.reload && let Some(text) = self.cache.with(|c| c.get(name)) {
+            return Ok(text)
+        }
+        let Some(file) = self.find(name) else {
+            if let Some(text) = self.defaults.get(name) {
+                return Ok(text)
+            }
+            return Err(errors::new(f"wings: no template {name} in {self.dirs}"))
+        }
+        let text = fs::read_to_string(file)?
+        if !self.reload {
+            let _ = self.cache.update(|mut c| {
+                c[name] = text
+                c
+            })
+        }
+        Ok(text)
+    }
+
+    /// The text of the template `name`, preceded by the bases it extends.
+    pub fn page_source(&self, name: String) -> Result<String, errors::Error> {
+        let mut current = name
+        let mut text = self.source(name)?
+        let mut chain = #[name]
+        let mut overrides = #[]
+        while let Some(base) = extends(text) {
+            if chain.contains(base) {
+                return Err(errors::new(f"wings: template {name} extends in a cycle: {chain.join(" -> ")} -> {base}"))
+            }
+            overrides.push(defines_of(current, text)?)
+            chain.push(base)
+            current = base
+            text = self.source(base)?
+        }
+        for part in overrides.rev() {
+            text += part
+        }
+        Ok(text)
+    }
+
+    /// The template `name` rendered with `data`.
+    pub fn render(&self, name: String, data: json::Value) -> Result<String, errors::Error> {
+        let page = self.page_source(name)?
+        let t = template::Template::parse(page).map_err(|e| errors::wrap(e, f"template {name}"))?
+        t.render(data).map_err(|e| errors::wrap(e, f"template {name}"))
+    }
+}
+
+/// The base template `text` extends, if its first action names one.
+fn extends(text: String) -> Option<String> {
+    let rest = text.trim_start().strip_prefix(EXTENDS_OPEN)?
+    let name, tail = rest.split_once("\"")?
+    if !tail.trim_start().starts_with("*/}}") {
+        return None
+    }
+    Some(name)
+}
+
+/// The `define` blocks of `text`, a template that extends another. Any text
+/// outside them would render after the base's page, so only whitespace and
+/// comments are allowed there.
+fn defines_of(name: String, text: String) -> Result<String, errors::Error> {
+    let mut out = ""
+    let mut depth = 0
+    let mut at = 0
+    while at < text.byte_len() {
+        let open = match strings::byte_find(text.substring(at, text.byte_len()), "{{") {
+            Some(i) => at + i
+            None => text.byte_len()
+        }
+        let between = text.substring(at, open)
+        if depth > 0 {
+            out += between
+        } else if !between.trim().is_empty() {
+            return Err(errors::new(f"wings: template {name} extends another, so its text belongs inside a define: {between.trim()}"))
+        }
+        if open == text.byte_len() {
+            break
+        }
+        let close = action_end(text, open).ok_or(errors::new(f"wings: template {name} has an unclosed action"))?
+        let action = text.substring(open, close)
+        let word = action_keyword(action)
+        if depth == 0 && word != "define" && !word.starts_with("/*") {
+            return Err(errors::new(f"wings: template {name} extends another, so {action} belongs inside a define"))
+        }
+        if word == "define" || (depth > 0 && #["if", "range", "with", "block"].contains(word)) {
+            depth += 1
+        }
+        if depth > 0 {
+            out += action
+        }
+        if word == "end" {
+            depth -= 1
+        }
+        at = close
+    }
+    if depth != 0 {
+        return Err(errors::new(f"wings: template {name} has a define without its end"))
+    }
+    Ok(out)
+}
+
+/// The byte offset just past the `}}` closing the action that opens at
+/// `open`, skipping `}}` inside quoted strings and comments.
+fn action_end(text: String, open: i64) -> Option<i64> {
+    let n = text.byte_len()
+    let mut i = open + 2
+    if text.substring(i, n).trim_start_matches("-").trim_start().starts_with("/*") {
+        let start = strings::byte_find(text.substring(i, n), "/*")? + i
+        let finish = strings::byte_find(text.substring(start, n), "*/")? + start
+        let rest = strings::byte_find(text.substring(finish + 2, n), "}}")?
+        return Some(finish + 2 + rest + 2)
+    }
+    while i + 1 < n {
+        let b = text.byte_at(i)
+        if b == 34 || b == 96 {
+            let quote = b
+            i += 1
+            while i < n && text.byte_at(i) != quote {
+                if quote == 34 && text.byte_at(i) == 92 {
+                    i += 1
+                }
+                i += 1
+            }
+        } else if b == 125 && text.byte_at(i + 1) == 125 {
+            return Some(i + 2)
+        }
+        i += 1
+    }
+    None
+}
+
+/// The first word of an action: `define` for `{{- define "x" }}`, `end`, or
+/// the opening `/*` of a comment.
+fn action_keyword(action: String) -> String {
+    let inner = action.substring(2, action.byte_len()).trim_start_matches("-").trim_start()
+    if inner.starts_with("/*") {
+        return "/*"
+    }
+    inner.split_whitespace().first().unwrap_or("").trim_end_matches("}}").trim_end_matches("-")
+}
+
+// Every file under `dir`, at any depth, as a path starting with `dir`.
+fn files_under(dir: String) -> Vec<String> {
+    let mut out: Vec<String> = #[]
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out
+    }
+    for e in entries {
+        if e.is_dir {
+            out.extend(files_under(e.path))
+        } else {
+            out.push(e.path)
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use {std::{encoding::json, errors, fs}, super::{defines_of, extends, new}}
+
+    #[test]
+    fn a_child_replaces_the_blocks_its_base_defines() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-templates-")?
+        fs::write(dir.path() + "/base.html", "<title>{{template \"title\" .}}</title><main>{{template \"content\" .}}</main>{{define \"title\"}}Site{{end}}{{define \"content\"}}{{end}}".bytes())?
+        fs::write(dir.path() + "/page.html", "{{/* extends \"base.html\" */}}\n{{define \"content\"}}<p>{{.name}}</p>{{end}}".bytes())?
+        let t = new(#[dir.path()], true)
+        let html = t.render("page.html", json::parse("{\"name\": \"<b>ann</b>\"}")?)?
+        assert_eq(html, "<title>Site</title><main><p>&lt;b&gt;ann&lt;/b&gt;</p></main>")
+        assert(t.render("missing.html", json::Value::object()).is_err())
+        Ok(())
+    }
+
+    #[test]
+    fn an_extends_cycle_is_refused() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-templates-")?
+        fs::write(dir.path() + "/a.html", "{{/* extends \"b.html\" */}}".bytes())?
+        fs::write(dir.path() + "/b.html", "{{/* extends \"a.html\" */}}".bytes())?
+        assert(new(#[dir.path()], false).render("a.html", json::Value::object()).is_err())
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_text_wins_and_an_extends_line_is_read_exactly() {
+        let mut t = new(#[], false)
+        t.embed("x.html", "hi {{.n}}")
+        assert(t.has("x.html"))
+        assert(!t.has("y.html"))
+        assert_eq(extends("{{/* extends \"base.html\" */}}\nrest"), Some("base.html"))
+        assert_eq(extends("{{/* extends \"base.html\" */}}{{define \"a\"}}{{end}}"), Some("base.html"))
+        assert_eq(extends("{{/* extends base.html */}}"), None)
+        assert_eq(extends("<p>{{/* extends \"base.html\" */}}"), None)
+    }
+
+    #[test]
+    fn a_child_contributes_only_its_defines() -> Result<(), errors::Error> {
+        let child = "{{/* extends \"base.html\" */}}\n{{define \"a\"}}{{if .x}}\"}}\"{{end}}{{end}}\n\n{{- define \"b\" -}} B {{- end}}\n"
+        assert_eq(defines_of("c", child)?, "{{define \"a\"}}{{if .x}}\"}}\"{{end}}{{end}}{{- define \"b\" -}} B {{- end}}")
+        assert(defines_of("c", "{{/* extends \"b\" */}}\nstray").is_err())
+        assert(defines_of("c", "{{/* extends \"b\" */}}{{.x}}").is_err())
+        assert(defines_of("c", "{{define \"a\"}}x").is_err())
+        Ok(())
+    }
+
+    #[test]
+    fn text_beyond_ascii_keeps_each_action_whole() -> Result<(), errors::Error> {
+        let child = "{{/* extends \"base.html\" ▲ */}}\n{{define \"a\"}}Grüße ▲ {{.n}} ▼{{end}}\n"
+        assert_eq(defines_of("c", child)?, "{{define \"a\"}}Grüße ▲ {{.n}} ▼{{end}}")
+        Ok(())
+    }
+
+    #[test]
+    fn a_chain_of_any_length_renders_and_a_cycle_is_named() -> Result<(), errors::Error> {
+        let mut t = new(#[], false)
+        t.embed("0.html", "{{define \"x\"}}base{{end}}{{template \"x\" .}}")
+        for n in 1..=100 { t.embed(f"{n}.html", f"{{{{/* extends \"{n - 1}.html\" */}}}}\n{{{{define \"x\"}}}}{n}{{{{end}}}}") }
+        assert_eq(t.render("100.html", json::Value::object())?, "100")
+        t.embed("a.html", "{{/* extends \"b.html\" */}}")
+        t.embed("b.html", "{{/* extends \"a.html\" */}}")
+        assert(t.render("a.html", json::Value::object()).is_err_and(|e| f"{e}".contains("a.html -> b.html -> a.html")))
+        Ok(())
+    }
+}

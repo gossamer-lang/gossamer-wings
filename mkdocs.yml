@@ -1,0 +1,162 @@
+site_name: Gossamer Wings
+site_url: https://gossamer-lang.github.io/gossamer-wings/
+site_description: A full-stack web framework for Gossamer, with settings, routes, views, templates, static files, migrations and tools for coding agents.
+site_author: Dan Pozmanter
+repo_url: https://github.com/gossamer-lang/gossamer-wings
+repo_name: gossamer-lang/gossamer-wings
+edit_uri: ""
+
+docs_dir: docs_src
+site_dir: target/site
+exclude_docs: |
+  _overrides/
+
+theme:
+  name: material
+  custom_dir: docs_src/_overrides
+  logo: assets/logo.svg
+  favicon: assets/icon.svg
+  font:
+    text: Inter
+    code: JetBrains Mono
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.footer
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+extra_css:
+  - stylesheets/extra.css
+
+extra_javascript:
+  - javascripts/repository-facts.js
+
+nav:
+  - Home: index.md
+  - Start:
+      - Installation: installation.md
+      - Overview: overview.md
+      - Tutorial:
+          - tutorial/index.md
+          - "1. Projects and pages": tutorial/part1.md
+          - "2. Data and the admin": tutorial/part2.md
+          - "3. Views and templates": tutorial/part3.md
+          - "4. Forms": tutorial/part4.md
+          - "5. Tests": tutorial/part5.md
+          - "6. Static files": tutorial/part6.md
+          - "7. Shaping the admin": tutorial/part7.md
+          - "8. Shipping": tutorial/part8.md
+          - "What next": tutorial/next.md
+  - Topics:
+      - topics/index.md
+      - Projects and apps: topics/projects.md
+      - URLs and routing: topics/urls.md
+      - Views: topics/views.md
+      - Templates: topics/templates.md
+      - Databases and queries: topics/database.md
+      - Migrations: topics/migrations.md
+      - Forms and validation: topics/forms.md
+      - Users and permissions: topics/auth.md
+      - Sessions: topics/sessions.md
+      - Security: topics/security.md
+      - The admin site: topics/admin.md
+      - Static files: topics/static.md
+      - Uploads: topics/media.md
+      - Caching: topics/cache.md
+      - Mail: topics/mail.md
+      - Languages: topics/i18n.md
+      - Time zones: topics/timezones.md
+      - Pagination: topics/pagination.md
+      - Feeds, sitemaps and Markdown: topics/contrib.md
+      - API documentation: topics/openapi.md
+      - WebSockets: topics/websockets.md
+      - Observers and middleware: topics/observers.md
+      - Testing: topics/testing.md
+      - Debugging: topics/debugging.md
+      - Deployment: topics/deployment.md
+      - Agents: agents.md
+  - How-to:
+      - howto/index.md
+      - Use PostgreSQL: howto/postgresql.md
+      - Add a command: howto/commands.md
+      - Write error pages: howto/error-pages.md
+      - Change the admin's look: howto/admin-templates.md
+      - Serve HTTPS: howto/https.md
+      - Run behind a proxy: howto/proxy.md
+      - Keep sessions in the database: howto/database-sessions.md
+      - Offer a tool to agents: howto/agent-tool.md
+  - Reference:
+      - reference/index.md
+      - Commands: reference/commands.md
+      - Settings: reference/settings.md
+      - Template data: reference/template-data.md
+      - Query builder and migrations: reference/sqlx.md
+      - wings: reference/wings.md
+      - wings::urls: reference/urls.md
+      - wings::views: reference/views.md
+      - wings::policy: reference/policy.md
+      - wings::settings: reference/settings-module.md
+      - wings::db: reference/db.md
+      - wings::auth: reference/auth.md
+      - wings::admin: reference/admin.md
+      - wings::sessions: reference/sessions.md
+      - wings::cache: reference/cache.md
+      - wings::mail: reference/mail.md
+      - wings::media: reference/media.md
+      - wings::i18n: reference/i18n.md
+      - wings::timezone: reference/timezone.md
+      - wings::paginate: reference/paginate.md
+      - wings::contrib: reference/contrib.md
+      - wings::openapi: reference/openapi.md
+      - wings::events: reference/events.md
+      - wings::agents: reference/agents.md
+      - wings::test: reference/test.md
+      - wings::debug: reference/debug.md
+      - wings::templates: reference/templates.md
+  - Compared: comparison.md
+  - About: about.md
+
+markdown_extensions:
+  - tables
+  - attr_list
+  - md_in_html
+  - admonition
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - toc:
+      permalink: true
+
+plugins:
+  - search
+
+validation:
+  links:
+    anchors: warn
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/gossamer-lang/gossamer-wings

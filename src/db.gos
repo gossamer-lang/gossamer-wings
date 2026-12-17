@@ -1,0 +1,219 @@
+use {
+    std::errors
+    sqlx
+    sqlx::migrate::Migration
+    crate::settings::Settings
+}
+
+#[cfg(not(feature = "postgres"))]
+use terndb::driver as chosen
+
+#[cfg(feature = "postgres")]
+use pgsql_gos::driver as chosen
+
+/// The database driver for this build: terndb, or, with the `postgres`
+/// feature, pgsql-gos's pipelined driver, whose connections share `[database]
+/// pool` sessions. It is chosen at compile time, so queries call it directly
+/// with no dynamic dispatch.
+#[cfg(not(feature = "postgres"))]
+pub type Driver = chosen::Driver
+
+#[cfg(feature = "postgres")]
+pub type Driver = chosen::Pipelined
+
+#[cfg(not(feature = "postgres"))]
+fn driver(_settings: Settings) -> Driver {
+    Driver {}
+}
+
+#[cfg(feature = "postgres")]
+fn driver(settings: Settings) -> Driver {
+    Driver { sessions: settings.database.pool }
+}
+
+/// A connection through [`Driver`].
+pub type Db = sqlx::Db<Driver>
+
+/// A pool of connections through [`Driver`], shared between requests.
+pub type Pool = sqlx::Pool<Driver>
+
+/// The `[database] driver` name for this build's driver.
+pub const DRIVER: String = chosen::NAME
+
+/// The SQL dialect of this build's database. It needs no connection, so a
+/// query with a fixed shape can be rendered at compile time:
+/// `const BY_ID: String = comptime { sqlx::query::select("posts").where_eq("id", 0).sql(wings::db::dialect()) }`.
+#[cfg(not(feature = "postgres"))]
+pub fn dialect() -> sqlx::dialect::Dialect {
+    sqlx::dialect::terndb()
+}
+
+#[cfg(feature = "postgres")]
+pub fn dialect() -> sqlx::dialect::Dialect {
+    sqlx::dialect::postgres()
+}
+
+/// Registers the driver with `std::database::sql`, for tools that open a
+/// database by name.
+pub fn register_drivers() {
+    chosen::register()
+}
+
+// Checks that the settings name this build's driver; otherwise the error says
+// which feature provides the driver they name.
+fn chosen_driver(settings: Settings) -> Result<(), errors::Error> {
+    let named = settings.database.driver
+    if named == DRIVER {
+        return Ok(())
+    }
+    let feature = if named == "postgres" { "postgres" } else { "terndb, the default" }
+    Err(errors::new(f"wings: [database] driver is {named}, but this build speaks {DRIVER}; build with the {feature} feature"))
+}
+
+/// The pool described by `[database]`. Its connections are cheap to keep open,
+/// both terndb's and the pipelined PostgreSQL driver's, so each worker keeps
+/// one; for PostgreSQL, `[database] pool` limits the sessions they share.
+pub fn pool(settings: Settings) -> Result<Pool, errors::Error> {
+    chosen_driver(settings)?
+    let d = settings.database
+    sqlx::worker_pool(driver(settings), DRIVER, d.url).map_err(|e| errors::wrap(e, f"wings: opening the {d.driver} database at {d.url}"))
+}
+
+/// One connection to the database described by `[database]`.
+pub fn open(settings: Settings) -> Result<Db, errors::Error> {
+    chosen_driver(settings)?
+    let d = settings.database
+    sqlx::open(driver(settings), DRIVER, d.url).map_err(|e| errors::wrap(e, f"wings: opening the {d.driver} database at {d.url}"))
+}
+
+/// A read-only connection to the database described by `[database]`: terndb
+/// opens the folder read-only, and PostgreSQL starts every transaction
+/// read-only.
+pub fn open_read_only(settings: Settings) -> Result<Db, errors::Error> {
+    chosen_driver(settings)?
+    let d = settings.database
+    let url = match d.driver {
+        "terndb" => "ro:" + d.url
+        "postgres" => postgres_read_only(d.url)
+        _ => return Err(errors::new(f"wings: no read-only connection is known for the {d.driver} driver"))
+    }
+    sqlx::open(driver(settings), DRIVER, url).map_err(|e| errors::wrap(e, f"wings: opening the {d.driver} database at {d.url} read-only"))
+}
+
+const READ_ONLY: String = "-c default_transaction_read_only=on"
+
+// `url` with `default_transaction_read_only` set, in whichever form it uses
+// (keyword pairs or a URL). PostgreSQL keeps only the last `options`, so the
+// setting is added to any `options` the URL already has.
+fn postgres_read_only(url: String) -> String {
+    if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+        return url_with_read_only(url)
+    }
+    let rest, options = split_conninfo_options(url)
+    let joined = match options {
+        Some(o) => o + " " + READ_ONLY
+        None => READ_ONLY
+    }
+    let quoted = joined.replace("\\", "\\\\").replace("'", "\\'")
+    let lead = if rest == "" { "" } else { rest + " " }
+    lead + f"options='{quoted}'"
+}
+
+// A URL's query `options` value, percent-encoded, extended with the setting.
+fn url_with_read_only(url: String) -> String {
+    let flag = READ_ONLY.replace(" ", "%20").replace("=", "%3D")
+    let Some((base, query)) = url.split_once("?") else {
+        return url + "?options=" + flag
+    }
+    let mut found = false
+    let params = query.split("&").map(|p| {
+        if p.starts_with("options=") {
+            found = true
+            p + "%20" + flag
+        } else {
+            p
+        }
+    })
+    let joined = params.join("&")
+    if found { base + "?" + joined } else { base + "?" + joined + "&options=" + flag }
+}
+
+// The connection string `text` without its `options` keyword, and that
+// keyword's unquoted value; other keyword pairs are kept as written.
+fn split_conninfo_options(text: String) -> (String, Option<String>) {
+    let cs: Vec<char> = text.chars().collect()
+    let mut kept: Vec<String> = #[]
+    let mut options: Option<String> = None
+    let mut i = 0
+    while i < cs.len() {
+        while i < cs.len() && cs[i].is_whitespace() { i += 1 }
+        if i >= cs.len() { break }
+        let start = i
+        let mut key = ""
+        while i < cs.len() && cs[i] != '=' && !cs[i].is_whitespace() {
+            key.push(cs[i])
+            i += 1
+        }
+        while i < cs.len() && cs[i].is_whitespace() { i += 1 }
+        if i < cs.len() && cs[i] == '=' { i += 1 }
+        while i < cs.len() && cs[i].is_whitespace() { i += 1 }
+        let mut value = ""
+        if i < cs.len() && cs[i] == '\'' {
+            i += 1
+            while i < cs.len() && cs[i] != '\'' {
+                if cs[i] == '\\' && i + 1 < cs.len() { i += 1 }
+                value.push(cs[i])
+                i += 1
+            }
+            i += 1
+        } else {
+            while i < cs.len() && !cs[i].is_whitespace() {
+                value.push(cs[i])
+                i += 1
+            }
+        }
+        if key == "options" {
+            options = Some(value)
+        } else {
+            let mut raw = ""
+            for c in cs[start..i.min(cs.len())] { raw.push(c) }
+            kept.push(raw)
+        }
+    }
+    (kept.join(" "), options)
+}
+
+/// Applies the pending migrations in the given order, and returns the ids
+/// applied.
+pub fn migrate(settings: Settings, migrations: Vec<Migration>) -> Result<Vec<String>, errors::Error> {
+    let mut db = open(settings)?
+    sqlx::migrate::run(&mut db, migrations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::postgres_read_only
+
+    #[test]
+    fn read_only_joins_the_options_a_conninfo_carries() {
+        assert_eq(postgres_read_only("host=db user=app"), "host=db user=app options='-c default_transaction_read_only=on'")
+        assert_eq(
+            postgres_read_only("host=db options='-c search_path=s1' dbname=t")
+            "host=db dbname=t options='-c search_path=s1 -c default_transaction_read_only=on'"
+        )
+        assert_eq(postgres_read_only("options = '-c a=it\\'s' user=x"), "user=x options='-c a=it\\'s -c default_transaction_read_only=on'")
+    }
+
+    #[test]
+    fn read_only_joins_the_options_a_url_carries() {
+        assert_eq(postgres_read_only("postgres://u@h/d"), "postgres://u@h/d?options=-c%20default_transaction_read_only%3Don")
+        assert_eq(
+            postgres_read_only("postgres://u@h/d?sslmode=require")
+            "postgres://u@h/d?sslmode=require&options=-c%20default_transaction_read_only%3Don"
+        )
+        assert_eq(
+            postgres_read_only("postgresql://u@h/d?options=-c%20search_path%3Ds1&sslmode=require")
+            "postgresql://u@h/d?options=-c%20search_path%3Ds1%20-c%20default_transaction_read_only%3Don&sslmode=require"
+        )
+    }
+}

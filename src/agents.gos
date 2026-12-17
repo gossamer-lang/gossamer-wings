@@ -1,0 +1,366 @@
+// Agents use a site through its `agent` routes and its apps' tools, each an
+// MCP tool. An agent route runs its view as a browser request would; an app
+// tool is a typed function without a route.
+use {
+    std::{errors, http, time}
+    std::encoding::json
+    std::net::url
+    std::sync::MutexCell
+    web::{mcp, throttle}
+    crate::auth
+    crate::urls::{AgentRoute, RESERVED_PREFIX, Urls, valid_tool_name}
+    crate::views::{Ctx, HttpError, Site, State, User}
+}
+
+/// A tool an app offers agents without a route: its name, description, input
+/// JSON Schema, and the function that handles it.
+pub struct Tool {
+    pub name: String
+    pub about: String
+    pub input: json::Value
+    run: Fn(json::Value, Ctx) -> Result<json::Value, HttpError>
+}
+
+/// A tool called `name` that decodes its input into `In`, runs `run`, and
+/// returns its `Out` as JSON. Input that does not decode is a 400 that names
+/// the field.
+pub fn tool<In, Out>(name: String, about: String, run: Fn(In, Ctx) -> Result<Out, HttpError>) -> Tool {
+    Tool {
+        name
+        about
+        input: mcp::schema::<In>()
+        run: |args, ctx| {
+            let input = json::from_value::<In>(args).map_err(|e| HttpError::bad_request(f"{e}"))?
+            let out = run(input, ctx)?
+            Ok(json::to_value::<Out>(out)?)
+        }
+    }
+}
+
+/// The JSON Schema of `T`, for an `agent` route's `input`.
+pub fn schema<T>() -> json::Value {
+    mcp::schema::<T>()
+}
+
+/// Rejects duplicate names among `urls`' agent routes and `tools`, tool names
+/// that start with the development tools' prefix, and tools missing a name or
+/// description.
+pub fn check_names(urls: Urls, tools: Vec<Tool>) -> Result<(), errors::Error> {
+    let mut names = urls.agents().map(|r| r.name)
+    for t in tools {
+        if t.about == "" || !valid_tool_name(t.name) || t.name.starts_with(RESERVED_PREFIX) {
+            return Err(errors::new(f"wings: tool \"{t.name}\" needs a description and a name of letters, digits, _, -, and . not starting {RESERVED_PREFIX}"))
+        }
+        if names.contains(t.name) {
+            return Err(errors::new(f"wings: two tools are named \"{t.name}\""))
+        }
+        names.push(t.name)
+    }
+    Ok(())
+}
+
+/// The MCP tools of `site`: each `agent` route, then each app tool.
+pub fn mcp_tools(site: Site) -> Vec<mcp::Tool> {
+    tools_for(Frozen::new(site), None)
+}
+
+/// The MCP tools of `site` called as `user`: each view and tool gets the user
+/// from `ctx.user()`.
+pub fn tools_for(site: Frozen<Site>, user: Option<User>) -> Vec<mcp::Tool> {
+    let mut out = site.urls.agents().map(|r| route_tool(site, r, user))
+    out.extend(site.tools.map(|t| app_tool(site, t, user)))
+    out
+}
+
+// The context a tool runs with: the caller's user, if any.
+fn ctx_for(site: Frozen<Site>, params: Vec<(String, String)>, user: Option<User>) -> Ctx {
+    let state = user.map(|u| MutexCell::new(State { user: Some(u) }))
+    Ctx { site, params, state }
+}
+
+/// The production endpoint for agents, at `[agents] url`: MCP over Streamable
+/// HTTP, accepting only API keys issued by `wings::auth` (`wings agent-key`),
+/// each limited to `[agents] calls_per_minute`.
+pub struct Endpoint {
+    site: Frozen<Site>
+    mcp: mcp::HttpHandler
+    limits: throttle::Limiter<throttle::Memory>
+}
+
+/// The endpoint that serves `site`'s agent routes and tools.
+pub fn endpoint(site: Frozen<Site>) -> Endpoint {
+    let server_for = |r: http::Request| -> Option<mcp::Server> {
+        let key = mcp::bearer(r)?
+        let found = auth::user_for_key(site, key).ok()?
+        let _, user = found?
+        Some(mcp::Server { name: "wings", version: crate::VERSION, tools: tools_for(site, Some(user)) })
+    }
+    Endpoint { site, mcp: mcp::http_handler(server_for), limits: throttle::Limiter { store: throttle::Memory::new(), window_ms: 60_000 } }
+}
+
+impl Endpoint {
+    /// The response to an agent's request: a 401 without a valid key, a 429
+    /// over the key's calls per minute, and the MCP reply otherwise.
+    pub fn serve(&self, r: http::Request) -> http::Response {
+        let unauthorized = http::Response::text(401, "unauthorized").with_header("WWW-Authenticate", "Bearer")
+        let Some(key) = mcp::bearer(r) else {
+            return unauthorized
+        }
+        let key_id = match auth::user_for_key(self.site, key) {
+            Ok(Some((id, _))) => id
+            Ok(None) => return unauthorized
+            Err(e) => {
+                eprintln(f"wings: agents: {e}")
+                return http::Response::text(500, "internal server error")
+            }
+        }
+        let rules = #[throttle::Rule { key: f"agent-key:{key_id}", max: self.site.settings.agents.calls_per_minute }]
+        let now = time::now()
+        if self.limits.blocked(rules, now).unwrap_or(false) {
+            return http::Response::text(429, "too many calls").with_header("Retry-After", "60")
+        }
+        let _ = self.limits.record(rules, now)
+        self.mcp.serve(r)
+    }
+}
+
+fn route_tool(site: Frozen<Site>, r: AgentRoute, user: Option<User>) -> mcp::Tool {
+    let captures = site.urls.captures_of(r.name)
+    let mut properties = json::Value::object()
+    for c in captures {
+        let _ = json::set(&mut properties, c, object(#[("type", json::Value::String("string"))]))
+    }
+    let _ = json::set(&mut properties, "query", object(#[
+        ("type", json::Value::String("object"))
+        ("additionalProperties", object(#[("type", json::Value::String("string"))]))
+    ]))
+    let _ = json::set(&mut properties, "body", if json::is_null(r.input) { json::Value::object() } else { r.input })
+    let schema = object(#[
+        ("type", json::Value::String("object"))
+        ("properties", properties)
+        ("required", json::Value::Array(captures.map(|c| json::Value::String(c))))
+    ])
+    mcp::Tool { name: r.name, description: r.about, input_schema: schema, run: |args| call_route(site, r, captures, args, user) }
+}
+
+fn app_tool(site: Frozen<Site>, t: Tool, user: Option<User>) -> mcp::Tool {
+    mcp::Tool {
+        name: t.name
+        description: t.about
+        input_schema: t.input
+        run: |args| match (t.run)(args, ctx_for(site, #[], user)) {
+            Ok(v) => mcp::ToolResult { text: json::encode(v).unwrap_or(""), structured: Some(v) }
+            Err(e) => failure(site, e)
+        }
+    }
+}
+
+// Runs `r`'s view as a POST to its path, with the captures from `args`, the
+// `query` object as the query string, and the `body` as JSON text.
+fn call_route(site: Frozen<Site>, r: AgentRoute, captures: Vec<String>, args: json::Value, user: Option<User>) -> mcp::ToolResult {
+    let mut params: Vec<(String, String)> = #[]
+    for c in captures {
+        let Some(v) = json::get(args, c).and_then(text_of) else {
+            return failure(site, HttpError::bad_request(f"the capture {c} is missing; pass it as a string"))
+        }
+        params.push((c, v))
+    }
+    let path = match site.urls.reverse(r.name, params) {
+        Ok(p) => p
+        Err(e) => return failure(site, HttpError::bad_request(f"{e}"))
+    }
+    let query_pairs = json::get(args, "query").and_then(|q| json::entries(q)).unwrap_or(#[])
+        .filter_map(|(k, v)| text_of(v).map(|t| (k, t)))
+    let query = query_pairs.map(|(k, v)| url::query_escape(k) + "=" + url::query_escape(v)).join("&")
+    let body = json::get(args, "body").filter(|b| !json::is_null(b)).map(|b| json::encode(b).unwrap_or("")).unwrap_or("")
+    let request = http::Request {
+        method: "POST"
+        path
+        query
+        query_pairs
+        headers: #[("Content-Type", "application/json")]
+        body
+    }
+    match (r.view)(request, ctx_for(site, params, user)) {
+        Ok(response) => answer(response)
+        Err(e) => failure(site, e)
+    }
+}
+
+// A string as is, and a number or boolean as text.
+fn text_of(v: json::Value) -> Option<String> {
+    json::as_str(v)
+        .or_else(|| json::as_i64(v).map(|n| f"{n}"))
+        .or_else(|| json::as_bool(v).map(|b| f"{b}"))
+}
+
+fn answer(response: http::Response) -> mcp::ToolResult {
+    let is_json = response.content_type.starts_with("application/json") ||
+        response.headers.iter().any(|(k, v)| k.to_lowercase() == "content-type" && v.starts_with("application/json"))
+    let body = if is_json { json::parse(response.body).unwrap_or(json::Value::String(response.body)) } else { json::Value::String(response.body) }
+    mcp::ToolResult {
+        text: response.body
+        structured: Some(object(#[("status", json::Value::Int(response.status)), ("body", body)]))
+        is_error: response.status >= 400
+    }
+}
+
+// An error as the error page shows it: a server error's message only in
+// debug mode.
+fn failure(site: Frozen<Site>, e: HttpError) -> mcp::ToolResult {
+    let message = if site.settings.server.debug || e.status < 500 { e.message } else { "internal server error" }
+    mcp::ToolResult {
+        text: message
+        structured: Some(object(#[("status", json::Value::Int(e.status)), ("body", json::Value::String(message))]))
+        is_error: true
+    }
+}
+
+fn object(members: Vec<(String, json::Value)>) -> json::Value {
+    let mut out = json::Value::object()
+    for (k, v) in members {
+        let _ = json::set(&mut out, k, v)
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, http}
+        std::encoding::json
+        web::mcp
+        super::{Tool, check_names, mcp_tools, schema, tool}
+        crate::settings::Settings
+        crate::templates
+        crate::urls::{agent, compile_all, get}
+        crate::views::{Ctx, HttpError, Site}
+    }
+
+    struct Echo {
+        id: String
+        method: String
+        query: String
+        body: String
+    }
+
+    fn echo(r: http::Request, c: Ctx) -> Result<http::Response, HttpError> {
+        crate::views::json::<Echo>(200, Echo { id: c.param("id").unwrap_or(""), method: r.method, query: r.query, body: r.body })
+    }
+
+    fn plain(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(201, "made"))
+    }
+
+    fn broken(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        Err(HttpError::from(errors::new("database password is hunter2")))
+    }
+
+    struct DayQuery {
+        day: i64
+    }
+
+    struct DaySummary {
+        day: i64
+        posts: i64
+    }
+
+    fn summarize(q: DayQuery, _c: Ctx) -> Result<DaySummary, HttpError> {
+        Ok(DaySummary { day: q.day, posts: q.day * 2 })
+    }
+
+    fn site(debug: bool, tools: Vec<Tool>) -> Result<Site, errors::Error> {
+        let mut settings = Settings {}
+        settings.server.debug = debug
+        Ok(Site {
+            settings
+            urls: compile_all(#[
+                get("posts/{id}", echo, name: "post")
+                agent("posts/{id}", echo, name: "read-post", about: "Read one post")
+                agent("make", plain, name: "make", about: "Make one")
+                agent("broken", broken, name: "broken", about: "Always fails")
+            ])?
+            templates: templates::new(#[], false)
+            pool: None
+            static_prefix: "/static/"
+            tools
+        })
+    }
+
+    fn call(s: Site, name: String, args: String) -> Result<mcp::ToolResult, errors::Error> {
+        let Some(t) = mcp_tools(s).iter().find(|t| t.name == name) else {
+            return Err(errors::new(f"no tool {name}"))
+        }
+        Ok((t.run)(json::parse(args)?))
+    }
+
+    fn at(v: Option<json::Value>, pointer: String) -> json::Value {
+        v.and_then(|x| json::pointer(x, pointer)).unwrap_or(json::Value::Null)
+    }
+
+    #[test]
+    fn an_agent_route_runs_its_view_with_captures_query_and_body() -> Result<(), errors::Error> {
+        let r = call(site(true, #[])?, "read-post", """{"id": "a b", "query": {"q": "x y"}, "body": {"n": 1}}""")?
+        assert(!r.is_error, r.text)
+        assert_eq(json::as_i64(at(r.structured, "/status")), Some(200))
+        assert_eq(json::as_str(at(r.structured, "/body/id")), Some("a b"))
+        assert_eq(json::as_str(at(r.structured, "/body/method")), Some("POST"))
+        assert_eq(json::as_str(at(r.structured, "/body/query")), Some("q=x+y"))
+        assert_eq(json::as_str(at(r.structured, "/body/body")), Some("""{"n":1}"""))
+        let missing = call(site(true, #[])?, "read-post", "{}")?
+        assert(missing.is_error)
+        assert(missing.text.contains("id"), missing.text)
+        Ok(())
+    }
+
+    #[test]
+    fn a_text_response_is_text_and_a_tool_lists_its_schema() -> Result<(), errors::Error> {
+        let r = call(site(true, #[])?, "make", "{}")?
+        assert_eq(r.text, "made")
+        assert_eq(json::as_i64(at(r.structured, "/status")), Some(201))
+        assert_eq(json::as_str(at(r.structured, "/body")), Some("made"))
+        let tools = mcp_tools(site(true, #[])?)
+        let read = tools.iter().find(|t| t.name == "read-post").map(|t| t.input_schema)
+        assert_eq(json::as_str(at(read, "/properties/id/type")), Some("string"))
+        assert_eq(json::encode(at(read, "/required"))?, """["id"]""")
+        Ok(())
+    }
+
+    #[test]
+    fn an_app_tool_decodes_its_input_and_encodes_its_output() -> Result<(), errors::Error> {
+        let day = tool::<DayQuery, DaySummary>("summarize-day", "Posts of one day", summarize)
+        assert_eq(json::as_str(at(Some(day.input), "/properties/day/type")), Some("integer"))
+        let r = call(site(true, #[day])?, "summarize-day", """{"day": 3}""")?
+        assert(!r.is_error, r.text)
+        assert_eq(json::as_i64(at(r.structured, "/posts")), Some(6))
+        let bad = call(site(true, #[day])?, "summarize-day", """{"day": "three"}""")?
+        assert(bad.is_error)
+        assert(bad.text.contains("day"), bad.text)
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_error_outside_debug_hides_its_message() -> Result<(), errors::Error> {
+        let live = call(site(false, #[])?, "broken", "{}")?
+        assert(live.is_error)
+        assert_eq(json::as_i64(at(live.structured, "/status")), Some(500))
+        assert(!live.text.contains("hunter2"), live.text)
+        let dev = call(site(true, #[])?, "broken", "{}")?
+        assert(dev.text.contains("hunter2"), dev.text)
+        Ok(())
+    }
+
+    #[test]
+    fn two_tools_with_one_name_are_refused() -> Result<(), errors::Error> {
+        let urls = compile_all(#[agent("a", plain, name: "dup", about: "A")])?
+        assert(check_names(urls, #[tool::<DayQuery, DaySummary>("dup", "B", summarize)]).is_err())
+        assert(check_names(urls, #[tool::<DayQuery, DaySummary>("wings_x", "B", summarize)]).is_err())
+        assert(check_names(urls, #[tool::<DayQuery, DaySummary>("other", "B", summarize)]).is_ok())
+        Ok(())
+    }
+
+    #[test]
+    fn schema_is_web_mcp_s() {
+        assert_eq(json::encode(schema::<DayQuery>()).unwrap_or(""), json::encode(mcp::schema::<DayQuery>()).unwrap_or("-"))
+    }
+}

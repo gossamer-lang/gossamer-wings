@@ -1,0 +1,731 @@
+use {
+    std::{errors, http}
+    std::encoding::json
+    std::http::websocket
+    std::net::url
+    crate::input
+    crate::policy::{Policy, RoutePlan, merged, plan_of}
+    crate::views::{Ctx, HttpError}
+}
+
+/// A view: a request and its context in, a response or an HTTP error out.
+pub type View = Fn(http::Request, Ctx) -> Result<http::Response, HttpError>
+
+/// A socket handler: the upgrade request, the open connection, and the
+/// context. The connection closes when the handler returns.
+pub type SocketView = Fn(http::Request, websocket::Conn, Ctx)
+
+/// The method a `socket` route is listed under.
+pub const SOCKET: String = "SOCKET"
+/// The method an `agent` route is listed under.
+pub const AGENT: String = "AGENT"
+/// The prefix of the development tools' names, which no route may take.
+pub const RESERVED_PREFIX: String = "wings_"
+
+/// One piece of a route's pattern.
+#[derive(Debug, PartialEq)]
+enum Segment {
+    /// A segment matched exactly.
+    Literal(String)
+    /// `{name}`: one segment, captured under `name`.
+    Capture(String)
+    /// `{name...}`: the rest of the path, captured under `name`.
+    Rest(String)
+}
+
+/// A route: a pattern, a handler, and the requests it handles: an HTTP
+/// method (any method when empty), `SOCKET` for a WebSocket upgrade, or
+/// `AGENT` for an agent's tool call. `reverse` builds URLs by `name`, which is
+/// also an agent route's tool name. `about` describes the route, and `input`
+/// is the JSON Schema of its typed input (null for none); both are used for
+/// an agent route's tool and in the site's OpenAPI document.
+pub struct Route {
+    pub method: String
+    pub pattern: String
+    pub name: String
+    pub about: String = ""
+    pub input: json::Value = json::Value::Null
+    /// The app the route belongs to, which the site fills in.
+    pub app: String = ""
+    view: Option<View> = None
+    socket: Option<SocketView> = None
+    /// What the route requires (see `Policy`); nothing unless set.
+    pub policy: Policy = Policy {}
+}
+
+/// A view for every method at `pattern` (`"posts/{id}"`), named `name` for
+/// `reverse`.
+pub fn path(pattern: String, view: View, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "", pattern, name, about, view: Some(view), policy }
+}
+
+/// A view for `GET` (and `HEAD`) at `pattern`.
+pub fn get(pattern: String, view: View, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "GET", pattern, name, about, view: Some(view), policy }
+}
+
+/// A view for `POST` at `pattern`.
+pub fn post(pattern: String, view: View, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "POST", pattern, name, about, view: Some(view), policy }
+}
+
+/// A view for `PUT` at `pattern`.
+pub fn put(pattern: String, view: View, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "PUT", pattern, name, about, view: Some(view), policy }
+}
+
+/// A view for `DELETE` at `pattern`.
+pub fn delete(pattern: String, view: View, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "DELETE", pattern, name, about, view: Some(view), policy }
+}
+
+// Wraps a view that takes typed input as a plain view: it decodes `In` from
+// the request, responds 400 if that fails, then calls `view`.
+fn typed<In>(view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>) -> View {
+    let fields = Frozen::new(input::fields_of::<In>())
+    |r, ctx| {
+        let decoded = input::decode::<In>(r, ctx.params, fields)?
+        view(r, decoded, ctx)
+    }
+}
+
+/// A view taking typed input `In` for every method at `pattern`: `In` is
+/// filled from the captures, then the query, then the body (see
+/// `input::decode`), and a request that does not fit gets a 400 before the
+/// view runs.
+pub fn path_with<In>(pattern: String, view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "", pattern, name, about, input: input::schema_of::<In>(), view: Some(typed::<In>(view)), policy }
+}
+
+/// A view taking typed input `In` for `GET` (and `HEAD`) at `pattern`.
+pub fn get_with<In>(pattern: String, view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "GET", pattern, name, about, input: input::schema_of::<In>(), view: Some(typed::<In>(view)), policy }
+}
+
+/// A view taking typed input `In` for `POST` at `pattern`.
+pub fn post_with<In>(pattern: String, view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "POST", pattern, name, about, input: input::schema_of::<In>(), view: Some(typed::<In>(view)), policy }
+}
+
+/// A view taking typed input `In` for `PUT` at `pattern`.
+pub fn put_with<In>(pattern: String, view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "PUT", pattern, name, about, input: input::schema_of::<In>(), view: Some(typed::<In>(view)), policy }
+}
+
+/// A view taking typed input `In` for `DELETE` at `pattern`.
+pub fn delete_with<In>(pattern: String, view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
+    Route { method: "DELETE", pattern, name, about, input: input::schema_of::<In>(), view: Some(typed::<In>(view)), policy }
+}
+
+/// A handler for a WebSocket upgrade at `pattern`.
+pub fn socket(pattern: String, handler: SocketView, name: String = "") -> Route {
+    Route { method: SOCKET, pattern, name, socket: Some(handler) }
+}
+
+/// A view that agents call as the tool `name`, described by `about`, taking
+/// a body that matches the JSON Schema `input` (any JSON when null). Agents
+/// can only call it as a tool, never over HTTP.
+pub fn agent(pattern: String, view: View, name: String, about: String, input: Option<json::Value> = None) -> Route {
+    Route { method: AGENT, pattern, name, about, input: input.unwrap_or(json::Value::Null), view: Some(view) }
+}
+
+/// `routes` mounted under `prefix` (`"blog/"`), as an app's routes are
+/// mounted in a site. Each route takes from `policy` any parts it leaves
+/// unset.
+pub fn include(prefix: String, routes: Vec<Route>, policy: Policy = Policy {}) -> Vec<Route> {
+    routes.map(|r| {
+        let mut moved = r
+        moved.pattern = join(prefix, r.pattern)
+        moved.policy = merged(r.policy, policy)
+        moved
+    })
+}
+
+/// Whether `name` is a valid tool name: letters, digits, `_`, `-`, and `.`.
+pub fn valid_tool_name(name: String) -> bool {
+    name != "" && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
+fn check_name(r: Route) -> Result<(), errors::Error> {
+    if r.name.starts_with(RESERVED_PREFIX) {
+        return Err(errors::new(f"wings: route {r.pattern}: the name \"{r.name}\" takes the prefix {RESERVED_PREFIX}, which the development tools hold"))
+    }
+    if r.method != AGENT {
+        return Ok(())
+    }
+    if r.name == "" || r.about == "" {
+        return Err(errors::new(f"wings: agent route {r.pattern} needs a name and an about, which agents see as the tool's"))
+    }
+    if !valid_tool_name(r.name) {
+        return Err(errors::new(f"wings: agent route {r.pattern}: the tool name \"{r.name}\" may hold only letters, digits, _, -, and ."))
+    }
+    Ok(())
+}
+
+fn join(prefix: String, pattern: String) -> String {
+    let head = prefix.trim_matches('/')
+    let tail = pattern.trim_start_matches('/')
+    if head == "" { tail } else if tail == "" { head + "/" } else { head + "/" + tail }
+}
+
+fn compile(pattern: String) -> Result<Vec<Segment>, errors::Error> {
+    let mut out: Vec<Segment> = #[]
+    let parts = pattern.trim_matches('/').split("/").filter(|p| p != "")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.starts_with("{") && part.ends_with("}") {
+            let inner = part.substring(1, part.byte_len() - 1)
+            if let Some(name) = inner.strip_suffix("...") {
+                if i + 1 != parts.len() {
+                    return Err(errors::new(f"wings: route {pattern}: {{{name}...}} takes the rest of the path, so it comes last"))
+                }
+                out.push(Segment::Rest(name))
+            } else {
+                out.push(Segment::Capture(inner))
+            }
+        } else {
+            out.push(Segment::Literal(part))
+        }
+    }
+    Ok(out)
+}
+
+/// A compiled route table: which route matches a request's path and method,
+/// and each named route's URL.
+pub struct Urls {
+    routes: Vec<Route>
+    compiled: Vec<Vec<Segment>>
+    /// Whether a pattern ends in `/`, which its URL keeps.
+    slashed: Vec<bool>
+    /// Each route's plan; `None` for a route whose policy sets nothing.
+    plans: Vec<Option<RoutePlan>>
+    /// The views for paths without captures, in route order, keyed by the
+    /// request path (`/pipeline`, `/blog/`). `resolve` reads these without
+    /// splitting the path or copying a `Route`.
+    direct: Map<String, Vec<Direct>>
+    /// Whether any route is a `socket` route. If none is, requests never need
+    /// their upgrade headers checked: `resolve` runs with `upgrade` set to
+    /// false, which keeps the header scan off the hot path.
+    sockets: bool
+}
+
+// What `resolve` needs of a route whose path has no captures: its method, its
+// view, and its index in the table.
+struct Direct {
+    method: String
+    view: View
+    index: i64
+}
+
+/// The result of matching a request's path and method.
+pub enum Match {
+    /// A route matches, with the path's captures and the route's index.
+    Found(View, Vec<(String, String)>, i64)
+    /// A `socket` route matches the upgrade, with the path's captures.
+    Upgrade(SocketView, Vec<(String, String)>)
+    /// A route matches the path but not the method; these methods would.
+    WrongMethod(Vec<String>)
+    /// Only a `socket` route matches the path, and the request is not an upgrade.
+    UpgradeRequired
+    NotFound
+}
+
+/// What the site's OpenAPI document says about a route (see `Route`).
+pub struct RouteDoc {
+    pub method: String
+    pub pattern: String
+    pub name: String
+    pub about: String
+    pub input: json::Value
+    pub app: String
+    pub policy: Policy
+}
+
+/// An `agent` route as a tool: its name, pattern, description, input
+/// schema, and view.
+pub struct AgentRoute {
+    pub name: String
+    pub pattern: String
+    pub about: String
+    pub input: json::Value
+    pub view: View
+}
+
+/// Builds the route table. A pattern that does not compile, two routes with
+/// the same name, an `agent` route without a name or `about`, and a name
+/// starting with `wings_` (reserved for the development tools) are each an
+/// error that names the route.
+pub fn compile_all(routes: Vec<Route>) -> Result<Urls, errors::Error> {
+    let mut compiled: Vec<Vec<Segment>> = #[]
+    let mut slashed: Vec<bool> = #[]
+    let mut names: Vec<String> = #[]
+    for r in routes {
+        check_name(r)?
+        compiled.push(compile(r.pattern)?)
+        slashed.push(r.pattern.ends_with("/") && r.pattern.trim_matches('/') != "")
+        if r.name != "" {
+            if names.contains(r.name) {
+                return Err(errors::new(f"wings: two routes are named \"{r.name}\""))
+            }
+            names.push(r.name)
+        }
+    }
+    let plans = routes.map(|r| plan_of(r.policy))
+    let mut direct: Map<String, Vec<Direct>> = {}
+    for i in 0..routes.len() {
+        let Some(literal) = literal_path(compiled[i]) else { continue }
+        let key = if slashed[i] { f"/{literal}/" } else { f"/{literal}" }
+        if direct.contains_key(key) {
+            continue
+        }
+        direct[key] = direct_views(routes, matching_routes(routes, compiled, path_parts(key)))
+    }
+    Ok(Urls { routes, compiled, slashed, plans, direct, sockets: routes.any(|r| r.method == SOCKET) })
+}
+
+// The views among `candidates`, the routes one path matches, up to the first
+// route that captures part of it. That route comes before the rest, and
+// `resolve` reads its captures from the path.
+fn direct_views(routes: Vec<Route>, candidates: Vec<(i64, Vec<(String, String)>)>) -> Vec<Direct> {
+    let mut views: Vec<Direct> = #[]
+    for (index, captures) in candidates {
+        if !captures.is_empty() {
+            break
+        }
+        let r = routes[index]
+        if let Some(view) = r.view {
+            views.push(Direct { method: r.method, view, index })
+        }
+    }
+    views
+}
+
+// Whether a route for `listed` accepts a request with `method`: any method
+// when `listed` is empty, and `HEAD` when it accepts `GET`.
+fn takes(listed: String, method: String) -> bool {
+    listed == method || listed == "" || (method == "HEAD" && listed == "GET")
+}
+
+/// The one path a pattern of literal segments matches: the segments joined by
+/// `/`. `None` for a pattern with captures.
+fn literal_path(segments: Vec<Segment>) -> Option<String> {
+    let mut parts: Vec<String> = #[]
+    for segment in segments {
+        match segment {
+            Segment::Literal(lit) => parts.push(lit)
+            _ => return None
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// The segments of a request path: its parts between slashes, empty ones
+/// left out.
+fn path_parts(path: String) -> Vec<String> {
+    path.trim_matches('/').split("/").filter(|p| p != "")
+}
+
+/// Every route but an `agent` one whose pattern matches `parts`, in order,
+/// with what it captures.
+fn matching_routes(routes: Vec<Route>, compiled: Vec<Vec<Segment>>, parts: Vec<String>) -> Vec<(i64, Vec<(String, String)>)> {
+    let mut found: Vec<(i64, Vec<(String, String)>)> = #[]
+    for i in 0..routes.len() {
+        if routes[i].method == AGENT {
+            continue
+        }
+        if let Some(captures) = match_segments(compiled[i], parts) {
+            found.push((i, captures))
+        }
+    }
+    found
+}
+
+impl Urls {
+    /// The route for `method` and `path`. A WebSocket `upgrade` only matches
+    /// `socket` routes, and any other request only matches method routes;
+    /// `agent` routes are only called as tools, never here. Of the routes
+    /// whose pattern matches, the first that accepts the method wins; a
+    /// `GET` route also handles `HEAD`.
+    pub fn resolve(&self, method: String, path: String, upgrade: bool = false) -> Match {
+        if !upgrade && let Some(views) = self.direct.get(path) {
+            for d in views {
+                if takes(d.method, method) {
+                    return Match::Found(d.view, #[], d.index)
+                }
+            }
+        }
+        let candidates = matching_routes(self.routes, self.compiled, path_parts(path))
+        let mut allowed: Vec<String> = #[]
+        let mut socket_only = false
+        for candidate in candidates {
+            let i, captures = candidate
+            let r = self.routes[i]
+            if r.method == SOCKET {
+                if upgrade && let Some(handler) = r.socket {
+                    return Match::Upgrade(handler, captures)
+                }
+                socket_only = true
+                continue
+            }
+            if upgrade {
+                continue
+            }
+            if takes(r.method, method) {
+                if let Some(view) = r.view {
+                    return Match::Found(view, captures, i)
+                }
+            }
+            if !allowed.contains(r.method) {
+                allowed.push(r.method)
+            }
+        }
+        let methods = allowed
+        if !methods.is_empty() {
+            Match::WrongMethod(methods)
+        } else if socket_only && !upgrade {
+            Match::UpgradeRequired
+        } else {
+            Match::NotFound
+        }
+    }
+
+    /// Whether any route is a `socket` route (see the `sockets` field).
+    pub fn has_socket_routes(&self) -> bool {
+        self.sockets
+    }
+
+    /// The name events use for the route at `index`: its name, or its
+    /// pattern if it has none.
+    pub fn event_name(&self, index: i64) -> String {
+        let r = self.routes[index]
+        if r.name != "" { r.name } else { r.pattern }
+    }
+
+    /// The plan of the route at `index` from `Match::Found`.
+    pub fn plan(&self, index: i64) -> Option<RoutePlan> {
+        self.plans[index]
+    }
+
+    /// Whether any route uses request state: a session, a CSRF check, or a
+    /// login, each signed with the site's key.
+    pub fn stateful(&self) -> bool {
+        self.plans.any(|p| p.is_some_and(|plan| plan.stateful()))
+    }
+
+    /// The CORS preflight response for `path`, from the first matching route
+    /// whose policy sets `cors`.
+    pub fn preflight(&self, path: String) -> Option<http::Response> {
+        let parts = path.trim_matches('/').split("/").filter(|p| p != "")
+        for i in 0..self.routes.len() {
+            if let Some(plan) = self.plans[i] && let Some(answer) = plan.preflight() && match_segments(self.compiled[i], parts).is_some() {
+                return Some(answer)
+            }
+        }
+        None
+    }
+
+    /// Every route reachable over HTTP (not `socket` or `agent` routes), in
+    /// table order, as the OpenAPI document describes them.
+    pub fn documented(&self) -> Vec<RouteDoc> {
+        self.routes.filter(|r| r.method != SOCKET && r.method != AGENT).map(|r| RouteDoc {
+            method: r.method
+            pattern: r.pattern
+            name: r.name
+            about: r.about
+            input: r.input
+            app: r.app
+            policy: r.policy
+        })
+    }
+
+    /// Every `agent` route, in table order.
+    pub fn agents(&self) -> Vec<AgentRoute> {
+        let mut out: Vec<AgentRoute> = #[]
+        for r in self.routes {
+            if r.method == AGENT && let Some(view) = r.view {
+                out.push(AgentRoute { name: r.name, pattern: r.pattern, about: r.about, input: r.input, view })
+            }
+        }
+        out
+    }
+
+    /// The names of the captures in the pattern of the route named `name`,
+    /// in order; empty when no route has that name.
+    pub fn captures_of(&self, name: String) -> Vec<String> {
+        for i in 0..self.routes.len() {
+            if self.routes[i].name != name {
+                continue
+            }
+            return self.compiled[i].filter_map(|seg| match seg {
+                Segment::Capture(c) | Segment::Rest(c) => Some(c)
+                Segment::Literal(_) => None
+            })
+        }
+        #[]
+    }
+
+    /// The URL of the route named `name`, with its captures filled from
+    /// `args`. An unknown name, or a capture missing from `args`, is an
+    /// error.
+    pub fn reverse(&self, name: String, args: [(String, String)] = []) -> Result<String, errors::Error> {
+        for i in 0..self.routes.len() {
+            if self.routes[i].name != name {
+                continue
+            }
+            let mut out = ""
+            for seg in self.compiled[i] {
+                let piece = match seg {
+                    Segment::Literal(s) => s
+                    Segment::Capture(c) | Segment::Rest(c) => {
+                        let Some((_, v)) = args.iter().find(|(k, _)| k == c) else {
+                            return Err(errors::new(f"wings: reverse(\"{name}\") needs a value for {{{c}}}"))
+                        }
+                        // `path_escape` keeps `/`, which suits a rest
+                        // capture; a single-segment capture escapes `/` too.
+                        match seg {
+                            Segment::Rest(_) => url::path_escape(v)
+                            _ => url::path_escape(v).replace("/", "%2F")
+                        }
+                    }
+                }
+                out += "/" + piece
+            }
+            if out == "" || self.slashed[i] {
+                out += "/"
+            }
+            return Ok(out)
+        }
+        Err(errors::new(f"wings: no route is named \"{name}\""))
+    }
+
+    /// `(method, pattern, name)` of every route, in the order they match.
+    pub fn table(&self) -> Vec<(String, String, String)> {
+        self.routes.map(|r| (if r.method == "" { "*" } else { r.method }, "/" + r.pattern.trim_start_matches('/'), r.name))
+    }
+}
+
+fn match_segments(segments: Vec<Segment>, parts: Vec<String>) -> Option<Vec<(String, String)>> {
+    let mut captures: Vec<(String, String)> = #[]
+    for i in 0..segments.len() {
+        match segments[i] {
+            Segment::Rest(name) => {
+                if i >= parts.len() {
+                    return None
+                }
+                captures.push((name, parts[i..].to_vec().join("/")))
+                return Some(captures)
+            }
+            Segment::Literal(lit) => {
+                if i >= parts.len() || parts[i] != lit {
+                    return None
+                }
+            }
+            Segment::Capture(name) => {
+                if i >= parts.len() {
+                    return None
+                }
+                captures.push((name, parts[i]))
+            }
+        }
+    }
+    if segments.len() == parts.len() { Some(captures) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, http}
+        std::http::websocket
+        super::{Match, Urls, agent, compile_all, get, include, path, post, socket}
+        crate::views::{Ctx, HttpError}
+    }
+
+    fn stream(_r: http::Request, _ws: websocket::Conn, _c: Ctx) {}
+
+    fn ok(_r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(200, "ok"))
+    }
+
+    fn found(m: Match) -> Option<Vec<(String, String)>> {
+        match m {
+            Match::Found(_, captures, _) => Some(captures)
+            _ => None
+        }
+    }
+
+    fn index_of(m: Match) -> Option<i64> {
+        match m {
+            Match::Found(_, _, index) => Some(index)
+            _ => None
+        }
+    }
+
+    #[test]
+    fn a_path_reaches_its_route_with_captures() -> Result<(), errors::Error> {
+        let urls = compile_all(#[
+            get("", ok, name: "home")
+            get("posts/{id}", ok, name: "post")
+            post("posts", ok, name: "post-create")
+            path("files/{rest...}", ok, name: "files")
+        ])?
+        assert_eq(found(urls.resolve("GET", "/")), Some(#[]))
+        assert_eq(found(urls.resolve("GET", "/posts/7")), Some(#[("id", "7")]))
+        assert_eq(found(urls.resolve("HEAD", "/posts/7")), Some(#[("id", "7")]))
+        assert_eq(found(urls.resolve("DELETE", "/files/a/b.txt")), Some(#[("rest", "a/b.txt")]))
+        assert(found(urls.resolve("GET", "/posts")).is_none())
+        match urls.resolve("GET", "/posts") {
+            Match::WrongMethod(allowed) => assert_eq(allowed, #["POST"])
+            _ => assert(false, "GET /posts matches a POST route only")
+        }
+        match urls.resolve("GET", "/nothing/here") {
+            Match::NotFound => ()
+            _ => assert(false, "no route matches")
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_route_path_is_resolved_as_the_routes_are_ordered() -> Result<(), errors::Error> {
+        // A capture listed first wins over a later literal for the same path,
+        // and a path with extra slashes matches the same route.
+        let urls = compile_all(#[get("{page}", ok), get("about", ok), get("a/b", ok)])?
+        assert_eq(found(urls.resolve("GET", "/about")), Some(#[("page", "about")]))
+        assert_eq(found(urls.resolve("GET", "about/")), Some(#[("page", "about")]))
+        assert_eq(found(urls.resolve("GET", "/a//b/")), Some(#[]))
+        assert_eq(found(urls.resolve("GET", "/a/b")), Some(#[]))
+        Ok(())
+    }
+
+    // `urls` without its patterns, so `resolve` can only use the table of
+    // paths without captures.
+    fn table_only(urls: Urls) -> Urls {
+        let mut bare = urls
+        bare.routes = #[]
+        bare.compiled = #[]
+        bare
+    }
+
+    #[test]
+    fn a_captureless_route_is_answered_from_the_table() -> Result<(), errors::Error> {
+        let urls = table_only(compile_all(#[
+            get("", ok, name: "home")
+            get("pipeline", ok)
+            post("pipeline", ok)
+            get("a/b", ok)
+            path("blog/", ok)
+            socket("live", stream)
+            get("live", ok)
+        ])?)
+        let reached = [("GET", "/", 0), ("GET", "/pipeline", 1), ("POST", "/pipeline", 2), ("HEAD", "/a/b", 3), ("PUT", "/blog/", 4), ("GET", "/live", 6)]
+        for (method, at, index) in reached {
+            assert_eq(index_of(urls.resolve(method, at)), Some(index), f"{method} {at}")
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_table_leaves_a_path_to_a_capture_listed_before_it() -> Result<(), errors::Error> {
+        let urls = compile_all(#[get("about", ok), path("{page}", ok), post("about", ok)])?
+        assert_eq(index_of(urls.resolve("GET", "/about")), Some(0))
+        assert_eq(index_of(urls.resolve("POST", "/about")), Some(1))
+        assert_eq(found(urls.resolve("POST", "/about")), Some(#[("page", "about")]))
+        assert_eq(index_of(table_only(urls).resolve("POST", "/about")), None)
+        Ok(())
+    }
+
+    #[test]
+    fn reverse_fills_a_named_route() -> Result<(), errors::Error> {
+        let blog = #[get("", ok, name: "blog-index"), get("{year}/{slug}/", ok, name: "blog-post")]
+        let mut routes = #[get("", ok, name: "home")]
+        routes.extend(include("blog/", blog))
+        let urls = compile_all(routes)?
+        assert_eq(urls.reverse("home")?, "/")
+        assert_eq(urls.reverse("blog-index")?, "/blog/")
+        assert_eq(urls.reverse("blog-post", [("year", "2026"), ("slug", "hi")])?, "/blog/2026/hi/")
+        assert(urls.reverse("blog-post", [("year", "2026")]).is_err())
+        assert(urls.reverse("missing").is_err())
+        assert_eq(found(urls.resolve("GET", "/blog/2026/hi")), Some(#[("year", "2026"), ("slug", "hi")]))
+        Ok(())
+    }
+
+    #[test]
+    fn reverse_escapes_each_capture_value() -> Result<(), errors::Error> {
+        let urls = compile_all(#[get("tags/{tag}", ok, name: "tag"), get("files/{rest...}", ok, name: "files")])?
+        assert_eq(urls.reverse("tag", [("tag", "a b/c?")])?, "/tags/a%20b%2Fc%3F")
+        assert_eq(urls.reverse("files", [("rest", "docs/a b.txt")])?, "/files/docs/a%20b.txt")
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_names_and_a_misplaced_rest_capture_are_refused() {
+        assert(compile_all(#[get("a", ok, name: "x"), get("b", ok, name: "x")]).is_err())
+        assert(compile_all(#[get("{rest...}/tail", ok)]).is_err())
+    }
+
+    fn kind(m: Match) -> String {
+        match m {
+            Match::Found(_, _, _) => "found"
+            Match::Upgrade(_, _) => "upgrade"
+            Match::WrongMethod(_) => "wrong method"
+            Match::UpgradeRequired => "upgrade required"
+            Match::NotFound => "not found"
+        }
+    }
+
+    #[test]
+    fn one_path_answers_each_transport_by_its_own_handler() -> Result<(), errors::Error> {
+        let urls = compile_all(#[
+            get("api", ok, name: "api")
+            post("api", ok, name: "api-create")
+            socket("api", stream, name: "api-stream")
+            agent("api", ok, name: "make", about: "Make one")
+        ])?
+        assert_eq(kind(urls.resolve("GET", "/api")), "found")
+        assert_eq(kind(urls.resolve("POST", "/api")), "found")
+        assert_eq(kind(urls.resolve("GET", "/api", upgrade: true)), "upgrade")
+        assert_eq(urls.agents().map(|a| a.name), #["make"])
+        assert_eq(urls.agents()[0].about, "Make one")
+        assert_eq(urls.table().map(|row| row.0), #["GET", "POST", "SOCKET", "AGENT"])
+        Ok(())
+    }
+
+    #[test]
+    fn transport_only_paths_answer_426_and_404() -> Result<(), errors::Error> {
+        let urls = compile_all(#[
+            socket("live", stream)
+            agent("hidden", ok, name: "hidden", about: "Hidden from browsers")
+            post("form", ok)
+            agent("form", ok, name: "form-agent", about: "Form for agents")
+        ])?
+        assert_eq(kind(urls.resolve("GET", "/live")), "upgrade required")
+        assert_eq(kind(urls.resolve("GET", "/hidden")), "not found")
+        assert_eq(kind(urls.resolve("POST", "/hidden")), "not found")
+        assert_eq(kind(urls.resolve("GET", "/hidden", upgrade: true)), "not found")
+        match urls.resolve("GET", "/form") {
+            Match::WrongMethod(allowed) => assert_eq(allowed, #["POST"])
+            _ => assert(false, "GET /form matches a POST route only")
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn agent_routes_need_a_name_and_an_about() {
+        assert(compile_all(#[agent("a", ok, name: "", about: "x")]).is_err())
+        assert(compile_all(#[agent("a", ok, name: "a", about: "")]).is_err())
+        assert(compile_all(#[agent("a", ok, name: "wings_a", about: "x")]).is_err())
+        assert(compile_all(#[socket("a", stream, name: "wings_live")]).is_err())
+        assert(compile_all(#[agent("a", ok, name: "a b", about: "x")]).is_err())
+        assert(compile_all(#[agent("a", ok, name: "a.b-c_1", about: "x")]).is_ok())
+    }
+
+    #[test]
+    fn captures_of_lists_a_pattern_s_captures() -> Result<(), errors::Error> {
+        let urls = compile_all(#[agent("posts/{id}/{rest...}", ok, name: "p", about: "A post")])?
+        assert_eq(urls.captures_of("p"), #["id", "rest"])
+        assert_eq(urls.captures_of("missing"), #[])
+        let mut routes = #[agent("{id}", ok, name: "q", about: "Q")]
+        routes = include("blog/", routes)
+        assert_eq(compile_all(routes)?.agents()[0].pattern, "blog/{id}")
+        Ok(())
+    }
+}

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="{{.locale}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{template "title" .}} | {{.t.site_admin}}</title>
+<style>
+body { font: 15px/1.45 system-ui, sans-serif; margin: 0; color: #14171c; background: #f6f8fa; }
+header { background: #3b6fb6; color: #fff; padding: .8em 2em; display: flex; justify-content: space-between; align-items: baseline; }
+header a { color: #fff; text-decoration: none; font-weight: 600; }
+header span { opacity: .85; }
+main { padding: 1em 2em 3em; max-width: 72em; }
+h1 { font-size: 1.4em; margin: .4em 0 .8em; }
+h2 { font-size: 1.05em; margin: 1.2em 0 .4em; }
+h2.app { text-transform: capitalize; }
+a { color: #2b5797; }
+table { border-collapse: collapse; background: #fff; width: 100%; }
+th, td { text-align: left; padding: .4em .8em; border-bottom: 1px solid #dde3ea; vertical-align: top; }
+th { background: #eef2f7; font-weight: 600; }
+th a { text-decoration: none; }
+.crumbs { margin: 0; color: #6b7480; }
+.bar { display: flex; gap: 1em; align-items: center; margin: .8em 0; flex-wrap: wrap; }
+.button { display: inline-block; background: #3b6fb6; color: #fff; border: 0; border-radius: 4px; padding: .45em 1em; text-decoration: none; font: inherit; cursor: pointer; }
+.button.quiet { background: #6b7480; }
+.button.danger { background: #b3261e; }
+form.record label { display: block; margin: .9em 0 .2em; font-weight: 600; }
+form.record input[type=text], form.record input[type=number], form.record input[type=password], form.record input[type=datetime-local], form.record textarea, form.record select { width: 100%; max-width: 40em; padding: .4em; box-sizing: border-box; font: inherit; }
+form.record textarea { min-height: 8em; }
+fieldset { border: 1px solid #dde3ea; margin: 1.2em 0; padding: .6em 1em; max-width: 40em; }
+fieldset label { display: inline-block; font-weight: normal; margin: .2em 1em .2em 0; }
+.readonly, .note { color: #4a525c; font-family: ui-monospace, monospace; }
+.required::after { content: " *"; color: #b3261e; }
+.error { color: #b3261e; }
+.notice { background: #e6f2e6; border: 1px solid #9cc79c; padding: .5em 1em; }
+.pages a, .pages span { margin-right: .5em; }
+.filters { display: flex; gap: 1.2em; flex-wrap: wrap; color: #4a525c; margin: .6em 0; }
+.filters .active { font-weight: 600; }
+.filters form { display: inline; }
+.filters input { width: 8em; }
+</style>
+</head>
+<body>
+<header><a href="{{.home}}">{{.t.site_admin}}</a><span>{{.username}}</span></header>
+<main>
+{{if .notice}}<p class="notice">{{.notice}}</p>{{end}}
+{{template "content" .}}
+</main>
+</body>
+</html>
+{{define "title"}}{{.t.site_admin}}{{end}}
+{{define "content"}}{{end}}

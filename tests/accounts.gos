@@ -1,0 +1,267 @@
+// Sessions, CSRF, sign-in, password resets, sign-in codes, and agent keys,
+// through `wings::test`'s client.
+
+use {
+    std::{errors, http}
+    web::form
+    wings
+    wings::{auth, sessions, test}
+    wings::policy::{Policy, login_required}
+    wings::urls::{agent, get, post}
+    wings::views::{Ctx, HttpError, redirect, text}
+}
+
+const PASSWORD: String = "correct horse battery"
+
+fn counter(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let n = ctx.session("n").and_then(|v| v.to_i64()).unwrap_or(0) + 1
+    ctx.set_session("n", f"{n}")?
+    text(200, f"{n}")
+}
+
+fn token_page(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    text(200, ctx.csrf_token())
+}
+
+fn accepted(_r: http::Request, _ctx: Ctx) -> Result<http::Response, HttpError> {
+    text(200, "accepted")
+}
+
+fn whoami(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    match ctx.user() {
+        Some(u) => text(200, u.username)
+        None => text(200, "nobody")
+    }
+}
+
+struct Signup {
+    name: String
+    age: i64
+}
+
+fn signup(r: http::Request, _ctx: Ctx) -> Result<http::Response, HttpError> {
+    let f = form::bind::<Signup>(r)
+    if !f.is_valid() {
+        return text(400, f.errors.collect())
+    }
+    let Some(s) = f.value else {
+        return text(400, "no value")
+    }
+    redirect(f"/signed/{s.name}/{s.age}")
+}
+
+fn demo() -> wings::App {
+    let csrf = Policy { session: Some(true), csrf: Some(true) }
+    wings::App {
+        name: "demo"
+        urls: #[
+            get("count/", counter, name: "count", policy: Policy { session: Some(true) })
+            get("token/", token_page, name: "token", policy: csrf)
+            post("submit/", accepted, name: "submit", policy: csrf)
+            get("whoami/", whoami, name: "whoami", policy: Policy { session: Some(true) })
+            get("members/", whoami, name: "members", policy: login_required())
+            get("publish/", whoami, name: "publish", policy: login_required(permission: "blog.publish"))
+            post("signup/", signup, name: "signup", policy: csrf)
+            agent("whoami", whoami, name: "who-am-i", about: "The user the key belongs to")
+        ]
+    }
+}
+
+fn sign_in(c: &mut test::Client, login: String, password: String) -> http::Response {
+    let page = c.get("/accounts/login/")
+    assert_eq(page.status, 200, page.body)
+    c.post("/accounts/login/", #[("login", login), ("password", password)])
+}
+
+// The text of a mail's base64 body.
+fn mail_text(m: web::mail::Message) -> String {
+    m.text
+}
+
+#[test]
+fn a_session_keeps_its_values_in_either_store() -> Result<(), errors::Error> {
+    for store in #["cookie", "database"] {
+        let mut apps = #[demo()]
+        if store == "database" { apps.push(sessions::app()) }
+        let mut c = test::client(apps, f"[sessions]\nstore = \"{store}\"\n")?
+        assert_eq(c.get("/count/").body, "1", store)
+        assert_eq(c.get("/count/").body, "2", store)
+        assert_eq(c.get("/count/").body, "3", store)
+        if store == "database" {
+            let mut db = c.db()?
+            let mut rows = db.query("SELECT key FROM wings_sessions", #[])?
+            assert(rows.next_row()?.is_some(), "the database store keeps the session")
+            let cookie = c.cookie("wings_session").unwrap_or("")
+            let payload = String::from_utf8(web::base64url::decode(cookie.split(".").first().unwrap_or(""))?)?
+            assert(!payload.contains("\"n\""), f"the cookie carries only the session's signed id, not {payload}")
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unsafe_request_needs_the_csrf_token() -> Result<(), errors::Error> {
+    let mut c = test::client(#[demo()])?
+    let token = c.get("/token/").body
+    assert(token != "", "a page gets a token")
+    assert_eq(c.cookie("wings_csrf").unwrap_or(""), token)
+    assert_eq(c.post("/submit/", #[("csrf_token", "forged.token")]).status, 403)
+    assert_eq(c.post("/submit/", #[]).body, "accepted")
+    let foreign = http::Request { method: "POST", path: "/submit/", query: "", headers: #[("Host", test::HOST), ("Origin", "https://evil.example"), ("Content-Type", "application/x-www-form-urlencoded")], body: f"csrf_token={token}" }
+    assert_eq(c.request(foreign).status, 403)
+    Ok(())
+}
+
+#[test]
+fn a_route_that_needs_a_user_sends_a_visitor_to_sign_in() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo()])?
+    let r = c.get("/members/?tab=2")
+    assert_eq(r.status, 303)
+    assert_eq(test::location(r), "/accounts/login/?next=%2Fmembers%2F%3Ftab%3D2")
+    let mut db = c.db()?
+    let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    let signed = sign_in(&mut c, "ada", PASSWORD)
+    assert_eq(signed.status, 303)
+    assert_eq(c.get("/members/").body, "ada")
+    assert_eq(c.get("/publish/").status, 403)
+    auth::grant(&mut db, ada, "blog.publish")?
+    assert_eq(c.get("/publish/").body, "ada")
+    let out = c.post("/accounts/logout/", #[])
+    assert_eq(out.status, 303)
+    assert_eq(c.get("/whoami/").body, "nobody")
+    Ok(())
+}
+
+#[test]
+fn a_group_grants_its_members_and_a_superuser_holds_every_permission() -> Result<(), errors::Error> {
+    let c = test::client(#[auth::app()])?
+    let mut db = c.db()?
+    let bob = auth::create_user(&mut db, "bob", "", PASSWORD)?
+    let editors = auth::create_group(&mut db, "editors")?
+    auth::grant_group(&mut db, editors, "blog.edit")?
+    auth::add_to_group(&mut db, bob, editors)?
+    assert_eq(auth::permissions_of(&mut db, bob)?, #["blog.edit"])
+    let root = auth::create_user(&mut db, "root", "", PASSWORD, is_superuser: true)?
+    let Some(account) = auth::user_by_id(&mut db, root)? else {
+        return Err(errors::new("the superuser exists"))
+    }
+    let user = auth::user_of(&mut db, account)?
+    assert(user.has_perm("anything.at.all"))
+    assert(user.is_staff)
+    assert(auth::create_user(&mut db, "bob", "", PASSWORD).is_err_and(|e| e.message().contains("taken")))
+    Ok(())
+}
+
+#[test]
+fn failed_sign_ins_are_throttled_per_address_and_name() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo()])?
+    let mut db = c.db()?
+    auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    for _ in 0..5 {
+        assert_eq(sign_in(&mut c, "ada", "wrong password").status, 400)
+    }
+    assert_eq(sign_in(&mut c, "ada", PASSWORD).status, 429, "the sixth try is refused, even with the right password")
+    assert_eq(sign_in(&mut c, "ada@example.com", "wrong password").status, 400, "the email is another name for the pair")
+    Ok(())
+}
+
+#[test]
+fn a_mailed_link_resets_a_password_and_ends_older_sessions() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo(), sessions::app()], "[sessions]\nstore = \"database\"\n")?
+    let mut db = c.db()?
+    auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    assert_eq(sign_in(&mut c, "ada", PASSWORD).status, 303)
+    assert_eq(c.get("/whoami/").body, "ada")
+    assert_eq(c.get("/accounts/password/reset/").status, 200)
+    let page = c.post("/accounts/password/reset/", #[("email", "ada@example.com")])
+    assert_eq(page.status, 200)
+    let unknown = c.post("/accounts/password/reset/", #[("email", "nobody@example.com")])
+    assert_eq(unknown.body, page.body, "an unknown address gets the same answer")
+    let mails = c.sent_mail()
+    assert_eq(mails.len(), 1)
+    let body = mail_text(mails[0])
+    let Some((_, rest)) = body.split_once("http://testserver") else {
+        return Err(errors::new(f"the mail holds a link: {body}"))
+    }
+    let link = rest.split("\n").first().unwrap_or("")
+    assert(link.starts_with("/accounts/password/reset/"), link)
+    assert_eq(c.get(link).status, 200)
+    let short = c.post(link, #[("password", "short"), ("confirm", "short")])
+    assert_eq(short.status, 400, f"a password that breaks the rules does not use the link: {short.body}")
+    let done = c.post(link, #[("password", "a brand new passphrase"), ("confirm", "a brand new passphrase")])
+    assert_eq(done.status, 303)
+    assert_eq(c.get(link).status, 400, "the link works once")
+    assert(auth::authenticate(&mut db, "ada", "a brand new passphrase")?.is_some())
+    assert(auth::authenticate(&mut db, "ada", PASSWORD)?.is_none())
+    Ok(())
+}
+
+#[test]
+fn a_password_change_ends_a_cookie_session() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo()])?
+    let mut db = c.db()?
+    let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    sign_in(&mut c, "ada", PASSWORD)
+    assert_eq(c.get("/whoami/").body, "ada")
+    auth::set_password(&mut db, ada, "another passphrase here")?
+    assert_eq(c.get("/whoami/").body, "nobody", "the session began before the change")
+    Ok(())
+}
+
+#[test]
+fn a_mailed_code_completes_a_sign_in() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo()])?
+    let mut db = c.db()?
+    let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    auth::set_two_factor(&mut db, ada, true)?
+    let r = sign_in(&mut c, "ada", PASSWORD)
+    assert_eq(test::location(r), "/accounts/two-factor/")
+    assert_eq(c.get("/whoami/").body, "nobody", "the password alone does not sign in")
+    let mails = c.sent_mail()
+    let text = mail_text(mails[mails.len() - 1])
+    let code = text.split("code is ").last().unwrap_or("").substring(0, 6)
+    assert_eq(c.get("/accounts/two-factor/").status, 200)
+    let wrong = if code == "000000" { "111111" } else { "000000" }
+    assert_eq(c.post("/accounts/two-factor/", #[("code", wrong)]).status, 400)
+    let ok = c.post("/accounts/two-factor/", #[("code", code)])
+    assert_eq(ok.status, 303)
+    assert_eq(c.get("/whoami/").body, "ada")
+    Ok(())
+}
+
+#[test]
+fn agents_reach_the_site_only_with_a_key_and_within_its_budget() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo()], "[agents]\nenabled = true\ncalls_per_minute = 3\n")?
+    let mut db = c.db()?
+    let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    let key = auth::create_api_key(&mut db, ada, "laptop")?
+    let call = |key: String, body: String, session: String| {
+        let mut headers = #[("Content-Type", "application/json"), ("Authorization", f"Bearer {key}")]
+        if session != "" { headers.push(("Mcp-Session-Id", session)) }
+        http::Request { method: "POST", path: "/agents/mcp", query: "", headers, body }
+    }
+    let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}"
+    assert_eq(c.request(call("wk_not_a_key", init, "")).status, 401)
+    let opened = c.request(call(key, init, ""))
+    assert_eq(opened.status, 200)
+    let session = test::header(opened, "Mcp-Session-Id")
+    let called = c.request(call(key, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"who-am-i\",\"arguments\":{}}}", session))
+    assert(called.body.contains("ada"), called.body)
+    let third = c.request(call(key, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}", session))
+    assert_eq(third.status, 200)
+    assert_eq(c.request(call(key, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}", session)).status, 429)
+    assert(auth::revoke_api_key(&mut db, key)?)
+    Ok(())
+}
+
+#[test]
+fn a_form_binds_or_says_what_is_wrong() -> Result<(), errors::Error> {
+    let mut c = test::client(#[demo()])?
+    c.get("/token/")
+    let ok = c.post("/signup/", #[("name", "ada"), ("age", "36")])
+    assert_eq(test::location(ok), "/signed/ada/36")
+    let bad = c.post("/signup/", #[("name", "ada"), ("age", "old")])
+    assert_eq(bad.status, 400)
+    assert_eq(bad.body, "age: must be a whole number")
+    Ok(())
+}

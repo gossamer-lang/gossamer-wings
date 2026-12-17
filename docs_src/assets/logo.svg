@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" stroke="#fff" stroke-linejoin="round" stroke-linecap="round">
+  <g id="w" stroke-width="5">
+    <path d="M61 57C50 30 25 9 13 20C3 30 13 56 59 64Z" fill="#fff" fill-opacity="0.28"/>
+    <path d="M60 67C40 66 22 79 27 96C32 111 53 101 61 74Z" fill="#fff" fill-opacity="0.28"/>
+  </g>
+  <use href="#w" transform="matrix(-1 0 0 1 128 0)"/>
+  <path d="M64 46V86" stroke-width="7"/>
+  <path d="M62 42C60 33 55 28 50 28M66 42C68 33 73 28 78 28" stroke-width="4"/>
+</svg>

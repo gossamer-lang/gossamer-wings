@@ -1,0 +1,10 @@
+{{/* extends "admin/base.html" */}}
+{{define "title"}}{{.title}}{{end}}
+{{define "content"}}
+<p class="crumbs"><a href="{{.home}}">{{.t.home}}</a> / <a href="{{.list_url}}">{{.label}}</a> / <a href="{{.back_url}}">{{.title}}</a></p>
+<h1>{{.title}}</h1>
+{{if .lines}}<table>
+<tr><th>{{.t.when}}</th><th>{{.t.who}}</th><th>{{.t.what}}</th></tr>
+{{range .lines}}<tr><td>{{.at}}</td><td>{{.username}}</td><td>{{.what}}</td></tr>{{end}}
+</table>{{else}}<p>{{.t.no_history}}</p>{{end}}
+{{end}}

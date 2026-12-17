@@ -1,0 +1,32 @@
+{{/* extends "admin/base.html" */}}
+{{define "title"}}{{.label}}{{end}}
+{{define "content"}}
+<p class="crumbs"><a href="{{.home}}">{{.t.home}}</a> / {{.label}}</p>
+<h1>{{.label}}</h1>
+{{if .error}}<p class="error">{{.error}}</p>{{end}}
+<div class="bar">
+{{if .add_url}}<a class="button" href="{{.add_url}}">{{.t.add}}</a>{{end}}
+{{if .searchable}}<form method="get" action="{{.action}}">{{range .kept}}<input type="hidden" name="{{.name}}" value="{{.value}}">{{end}}<input type="search" name="q" value="{{.search}}" aria-label="{{.t.search}}"> <button class="button quiet" type="submit">{{.t.search}}</button></form>{{end}}
+<span>{{printf .t.rows .count}}</span>
+</div>
+{{if .filters}}<div class="filters">
+{{range $f := .filters}}<div><strong>{{.label}}:</strong>
+{{if or (eq .kind "choices") (eq .kind "dates")}}{{range .choices}}<a href="{{.url}}"{{if .active}} class="active"{{end}}>{{.label}}</a> {{end}}{{end}}
+{{if or (eq .kind "dates") (eq .kind "span")}}<form method="get" action="{{$.action}}">{{range $.kept}}{{if and (ne .name $f.low_name) (ne .name $f.high_name)}}<input type="hidden" name="{{.name}}" value="{{.value}}">{{end}}{{end}}<input type="{{if eq .kind "dates"}}date{{else}}number{{end}}" step="any" name="{{.low_name}}" value="{{.low}}" aria-label="{{if eq .kind "dates"}}{{$.t.from}}{{else}}{{$.t.min}}{{end}}" placeholder="{{if eq .kind "dates"}}{{$.t.from}}{{else}}{{$.t.min}}{{end}}"> <input type="{{if eq .kind "dates"}}date{{else}}number{{end}}" step="any" name="{{.high_name}}" value="{{.high}}" aria-label="{{if eq .kind "dates"}}{{$.t.to}}{{else}}{{$.t.max}}{{end}}" placeholder="{{if eq .kind "dates"}}{{$.t.to}}{{else}}{{$.t.max}}{{end}}"> <button class="button quiet" type="submit">{{$.t.filter}}</button></form>{{end}}
+{{if eq .kind "value"}}<form method="get" action="{{$.action}}">{{range $.kept}}{{if ne .name $f.name}}<input type="hidden" name="{{.name}}" value="{{.value}}">{{end}}{{end}}<input type="text" name="{{.name}}" value="{{.value}}" aria-label="{{.label}}"></form>{{end}}
+</div>{{end}}
+</div>{{end}}
+<form method="post" action="{{.action}}">
+<input type="hidden" name="{{.csrf_field}}" value="{{.csrf_token}}">
+{{if .actions}}<div class="bar">
+<label for="action">{{.t.action}}</label>
+<select id="action" name="action">{{range .actions}}<option value="{{.name}}">{{.label}}</option>{{end}}</select>
+<button class="button quiet" type="submit">{{.t.go}}</button>
+</div>{{end}}
+<table>
+<tr>{{if .actions}}<th><input type="checkbox" aria-label="{{.t.select_all}}" onclick="for (const b of this.form.querySelectorAll('input[name=ids]')) b.checked = this.checked"></th>{{end}}{{range .headers}}<th><a href="{{.url}}">{{.label}}{{if eq .order "asc"}} ▲{{else if eq .order "desc"}} ▼{{end}}</a></th>{{end}}</tr>
+{{range .rows}}{{$row := .}}<tr>{{if $.actions}}<td>{{if .pickable}}<input type="checkbox" name="ids" value="{{.key}}" aria-label="{{.key}}">{{end}}</td>{{end}}{{range $i, $c := .cells}}<td>{{if and (eq $i 0) $row.url}}<a href="{{$row.url}}">{{if $c.text}}{{$c.text}}{{else}}{{$row.key}}{{end}}</a>{{else if $c.url}}<a href="{{$c.url}}">{{$c.text}}</a>{{else}}{{$c.text}}{{end}}</td>{{end}}</tr>{{else}}<tr><td>{{.t.no_rows}}</td></tr>{{end}}
+</table>
+</form>
+{{if .has_pages}}<p class="pages">{{range .pages}}{{if .gap}}<span>…</span>{{else if .current}}<span>{{.number}}</span>{{else}}<a href="{{.url}}">{{.number}}</a>{{end}}{{end}}</p>{{end}}
+{{end}}

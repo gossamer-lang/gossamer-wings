@@ -1,0 +1,11 @@
+{{/* extends "base.html" */}}
+{{define "title"}}{{.title}}{{end}}
+{{define "content"}}
+<h1>{{.title}}</h1>
+<p><small>{{.t.written}} {{.author}}, {{.day}}</small></p>
+{{.html}}
+{{if .mine}}<form method="post" action="{{.delete_url}}">
+  <input type="hidden" name="{{.csrf_field}}" value="{{.csrf_token}}">
+  <button>{{.t.delete}}</button>
+</form>{{end}}
+{{end}}
