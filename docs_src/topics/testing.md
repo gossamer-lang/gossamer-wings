@@ -74,8 +74,8 @@ let _db = test::database(&mut settings)?
 wings::db::migrate(settings, blog::app().migrations)?
 ```
 
-`test::database` points `settings` at a fresh database and removes it when the
-handle `_db` is dropped, so keep the handle for as long as the test needs the
+`test::database` points `settings` at a fresh database, which is removed when
+the handle `_db` is dropped. Keep `_db` alive as long as the test uses the
 database.
 
 ## On PostgreSQL

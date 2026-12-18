@@ -10,17 +10,17 @@ and what each site still has to decide.
 
 ## Cross-Site Scripting
 
-Templates escape every value for where it appears: text, an attribute, a URL
-or a script. A comment a visitor writes as `<script>` shows as text. Only
-`render_html` inserts HTML unchanged, for HTML the site generated or sanitized;
-`web::markdown::render` is safe for text from visitors, since HTML in it is
-shown as text ([Templates](templates.md#escaping)).
+Templates escape every value for where it appears: text, an attribute, a
+URL or a script, so a visitor's `<script>` shows as text. Only `render_html`
+inserts HTML unchanged; use it for HTML the site made or sanitized.
+`web::markdown::render` is safe for visitors' text: HTML in it shows as text
+([Templates](templates.md#escaping)).
 
 ## SQL Injection
 
-The query builder binds every value as an argument, never pasting it into SQL
-text. SQL a site writes by hand (`fetch_all`, `Step::Raw`) takes its values the
-same way, as `?` or `$1` arguments: never build SQL text from a value.
+The query builder passes every value as a bound argument, never as SQL
+text. Hand-written SQL (`fetch_all`, `Step::Raw`) should do the same with `?`
+or `$1` arguments: never build SQL text from a value.
 
 ## CSRF
 
@@ -41,17 +41,17 @@ A request whose method is not `GET`, `HEAD`, `OPTIONS` or `TRACE` must:
 2. come from the site's origin, or one `[csrf] trusted_origins` lists,
    by its `Origin` or `Referer` header.
 
-Anything else gets a 403. A route with `login_required` checks CSRF too. A
-page gets the token as `.csrf_token` and the field's name as `.csrf_field`. A script sends the token in the header:
+Anything else gets a 403. `login_required` routes check CSRF too. Templates
+get the token as `.csrf_token` and the field name as `.csrf_field`. A script
+sends the token in the header:
 
 ```js
 fetch("/posts/", { method: "POST", headers: { "X-CSRF-Token": token }, body })
 ```
 
-A form that sends files carries the token as one of its fields. An API that
-agents or programs call with a bearer token (`bearer_required()`) needs no
-CSRF check: a browser never adds an `Authorization` header by itself, and a
-token request ignores the session cookie.
+A form that uploads files sends the token as a field. A `bearer_required()`
+API needs no CSRF check: browsers never add an `Authorization` header on
+their own, and token requests ignore the session cookie.
 
 ## Cookies and Secrets
 
@@ -64,31 +64,28 @@ token request ignores the session cookie.
 
 ## Passwords and Sign-In
 
-- Passwords are hashed with Argon2id. A sign-in for a name that does not exist
-  takes as long as one that does.
-- Failed sign-ins are throttled per address and name, per address, and per
-  name, with the counts kept in the database so every server sees them
-  ([Users](auth.md#throttling)).
-- A password change ends every session that began before it.
-- Reset links, sign-in codes and recovery codes are stored as digests, work
-  once, and expire (recovery codes last until used).
-- Authenticator app secrets are stored encrypted with a key derived from
-  `[secret] key`, and each app code signs in once. Wrong second-factor codes
-  are limited per user, across sign-ins.
-- Signing in with another site checks a random state, a nonce and a PKCE
-  verifier, and the ID token's signature, issuer and audience. An account
-  there is linked by email only when `link_by_email` is set and the provider
-  verified the email.
-- Bearer JWTs must name the `[jwt]` issuer and one of its audiences, and are
-  checked only with the algorithms `[jwt] algorithms` lists; a key from a key
-  set verifies only its own algorithm, never an HMAC one.
+- Passwords are stored as Argon2id hashes. Signing in as a name that doesn't
+  exist takes as long as one that does.
+- Failed sign-ins are [throttled](auth.md#throttling), with counts in the
+  database so every server sees them.
+- Changing a password ends every older session.
+- Reset links, sign-in codes and recovery codes are stored as digests and
+  work once. All but recovery codes expire.
+- Authenticator app secrets are encrypted, each app code works once, and
+  wrong codes are limited per user.
+- Signing in with another site checks the state, nonce and PKCE verifier, and
+  the ID token's signature, issuer and audience. Accounts are linked by email
+  only with `link_by_email`, and only if the provider verified the email.
+- Bearer JWTs must name the `[jwt]` issuer and an audience, and use an
+  algorithm from `[jwt] algorithms`. A published key only verifies its own
+  algorithm, never an HMAC one.
 - `[auth] password_min_len` sets the shortest password (ten characters).
 
 ## Redirects
 
-A view that redirects to a URL a visitor gave checks it with
-`views::is_local_path(url)` first, so the redirect cannot lead to another site.
-The sign-in page does this for its `next`.
+Before redirecting to a URL a visitor supplied, check it with
+`views::is_local_path(url)` so it can't lead to another site. The sign-in
+page does this for `next`.
 
 ## Headers, HTTPS and Rate Limits
 
@@ -108,9 +105,9 @@ For the whole site, list middleware in `[server] middleware`:
 
 ## Uploads
 
-An upload's type is detected from its bytes, never taken from what the upload
-claims. Only images, audio, video and PDF files are accepted, each within its
-size limit ([Uploads](media.md)).
+An upload's type comes from its bytes, not from what the upload claims.
+Only images, audio, video and PDF files are accepted, each within its size
+limit ([Uploads](media.md)).
 
 ## The Admin and Development Tools
 
@@ -127,6 +124,5 @@ size limit ([Uploads](media.md)).
   live site.
 - Decide which routes need a user, a permission, a CSRF check or a rate
   limit.
-- Check that a user may act on the specific row, not just that they have the
-  permission. A user who may edit posts should not always be able to edit
-  every post.
+- Check that a user may act on the specific row, not just that they have
+  the permission: being allowed to edit posts doesn't mean every post.

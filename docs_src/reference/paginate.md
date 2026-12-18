@@ -1,6 +1,6 @@
 ---
-title: wings::paginate - Gossamer Wings
-description: Reference for wings::paginate: pages of a long list.
+title: "wings::paginate - Gossamer Wings"
+description: "Reference for wings::paginate: pages of a long list."
 ---
 
 # wings::paginate

@@ -5,9 +5,9 @@ description: The Gossamer Wings admin site - tables read from migrations, lists 
 
 # The Admin Site
 
-The admin lets staff browse and edit the site's tables. It learns the tables
-from the apps' migrations: each column's type, which columns are required,
-and what each reference points at. A table shows up with no extra code.
+The admin lets staff browse and edit the site's tables. It reads column
+types, required columns and references from the apps' migrations, so tables
+show up with no extra code.
 
 ```gossamer
 wings::main(#[auth::app(), blog::app(), admin::app()])
@@ -28,9 +28,9 @@ The admin needs `wings::auth` for its users. Its pages are under `admin/`;
   confirm.
 - **A history** of each row: who changed what, and when.
 
-An empty required column, a value that breaks a unique constraint, and a
-reference to a missing row are each reported on their field. Times are shown
-and entered in the user's [time zone](timezones.md).
+Errors, such as an empty required column, a duplicate unique value or a
+reference to a missing row, are shown on their field. Times are shown and
+entered in the user's [time zone](timezones.md).
 
 ## Choosing What to Show
 
@@ -69,22 +69,20 @@ admin::app(tables: #[
 | `owner` | The column with the id of the user who owns a row |
 | `row_access` | A rule for each row and action, narrowing what the permissions allow |
 
-`hide: #["table"]` leaves tables out. The admin already leaves out
-bookkeeping tables: migrations, sessions, sign-in tokens, failed sign-ins,
-upload parts, its log, and the memberships and grants that the user and group
-pages edit. A `Display` for one of these tables shows it anyway.
+`hide: #["table"]` leaves tables out. Bookkeeping tables are hidden already
+(migrations, sessions, sign-in tokens, failed sign-ins, upload parts, the
+admin log, and the memberships and grants the user and group pages edit); a
+`Display` for one shows it anyway.
 
 ## References
 
-A column that references another table gets a picker of that table's rows,
-labelled by the referenced table's `title` column, and the list shows that
-title linked to the row. A row's page lists the rows of other tables that
-point at it.
+A reference column gets a picker of the other table's rows, labelled by its
+`title` column, and the list links to the referenced row. A row's page lists
+the rows in other tables that point at it.
 
-Before a delete, the page shows what else is affected, following each
-reference's `on_delete` ([Migrations](migrations.md#references)): the rows a
-cascade deletes, the references it clears, and the rows that block the
-delete.
+Before a delete, the page shows its effects, following each reference's
+`on_delete` ([Migrations](migrations.md#references)): rows a cascade deletes,
+references it clears, and rows that block it.
 
 ## The App's Checks
 
@@ -127,10 +125,9 @@ admin::Display {
 }
 ```
 
-The action returns a message, shown above the list, and is recorded in the
-log. It needs the table's `change` permission unless it names another in
-`permission`. A selection that includes a row the user may not act on is
-refused with a 403.
+The action's message is shown above the list and recorded in the log. An
+action needs the table's `change` permission unless `permission` names
+another. A selection with a row the user may not act on gets a 403.
 
 ## Permissions
 
@@ -144,10 +141,9 @@ permission per action:
 | `admin.<table>.change` | Change rows, and run actions |
 | `admin.<table>.delete` | Delete rows |
 
-A superuser has them all. A table with an `owner` also takes `view_own`,
-`change_own` and `delete_own`, which cover only the rows whose owner column
-is the user's id. When someone without `change` on every row adds one, the
-admin sets its owner to their id.
+A superuser has them all. A table with an `owner` also has `view_own`,
+`change_own` and `delete_own`, which cover only the user's own rows. When a
+user who can't change every row adds one, the admin makes them its owner.
 
 `row_access` narrows access further, row by row, for rules permissions can't
 express:
@@ -178,14 +174,14 @@ The file's type is detected from its content.
 
 ## The Log
 
-Each change made through the admin is recorded in `admin_log`: who, when,
-which table and row, and what changed. The index lists the latest changes,
-and a row's history page lists the changes to that row.
+Every change made in the admin is recorded in `admin_log`: who, when, which
+row, and what changed. The index shows the latest changes, and each row has a
+history page.
 
 ## Languages
 
-The admin's pages are in English, German, French and Spanish. It uses those
-that `[i18n] locales` lists, picked the same way as for the rest of the site
+The admin is translated into English, German, French and Spanish. It uses
+the ones `[i18n] locales` lists, chosen as for the rest of the site
 ([Languages](i18n.md)), and falls back to English.
 
 ## Changing Its Look

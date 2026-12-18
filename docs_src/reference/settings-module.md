@@ -1,6 +1,6 @@
 ---
-title: wings::settings - Gossamer Wings
-description: Reference for wings::settings: the settings structs and how settings are read.
+title: "wings::settings - Gossamer Wings"
+description: "Reference for wings::settings: the settings structs and how settings are read."
 ---
 
 # wings::settings

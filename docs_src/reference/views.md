@@ -1,6 +1,6 @@
 ---
-title: wings::views - Gossamer Wings
-description: Reference for wings::views: the request context, responses and errors.
+title: "wings::views - Gossamer Wings"
+description: "Reference for wings::views: the request context, responses and errors."
 ---
 
 # wings::views

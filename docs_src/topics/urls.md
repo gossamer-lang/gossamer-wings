@@ -118,10 +118,10 @@ The first source that has a field gives its value. Text is parsed as the
 field's type: a number, a bool, or text. A field with a default, or an
 `Option`, may be left out; any other field is required.
 
-A request that doesn't match gets a 400 naming the field, and the view never
-runs. That covers a missing required field, a number that doesn't parse, and
-a body that isn't an object. The input's shape is computed once, when the
-route table is built, so decoding needs no reflection per request.
+A request that doesn't match, such as one missing a required field, with a
+number that doesn't parse, or with a body that isn't an object, gets a 400
+naming the field, and the view never runs. The input's shape is worked out
+once, when routes are built, so decoding does no reflection per request.
 
 Typed input also describes the route in the site's
 [OpenAPI document](openapi.md).
@@ -151,9 +151,8 @@ urls::get("api/items", items, policy: Policy {
 | `csrf` | A request with any method but `GET`, `HEAD`, `OPTIONS` and `TRACE` must carry the CSRF token; otherwise the response is 403 ([Security](security.md#csrf)) |
 | `login` | The route needs a signed-in user, and optionally a permission or staff ([Users and permissions](auth.md)) |
 
-`policy::login_required()` is a policy with `login` set, and the CSRF check
-with it, because a forged request would ride on a signed-in visitor's
-cookies:
+`policy::login_required()` sets `login` and also turns on the CSRF check,
+since a forged request would ride on a signed-in visitor's cookies:
 
 ```gossamer
 urls::get("drafts/", drafts, policy: login_required(permission: "blog.edit"))

@@ -1,6 +1,6 @@
 ---
-title: wings::openapi - Gossamer Wings
-description: Reference for wings::openapi: the site's OpenAPI document.
+title: "wings::openapi - Gossamer Wings"
+description: "Reference for wings::openapi: the site's OpenAPI document."
 ---
 
 # wings::openapi

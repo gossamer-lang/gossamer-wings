@@ -5,8 +5,8 @@ description: Build a Gossamer Wings site for a server, configure it from the env
 
 # Deployment
 
-A Wings site is one native program plus the folders it reads. Nothing else
-needs to be installed on the server: no runtime and no interpreter.
+A Wings site is one native program plus the folders it reads. The server
+needs nothing else installed: no runtime, no interpreter.
 
 ## Building
 
@@ -20,8 +20,8 @@ writes `dist/NAME-VERSION`, from `project.toml`:
   `[database] driver`;
 - the templates, static files, and the folders each app lists in
   `App { folders: .. }`;
-- `settings.toml`, with `debug` turned off and the secret key removed. Every
-  other line, comments included, stays as written.
+- `settings.toml`, with `debug` off and the secret key removed. Everything
+  else, including comments, is kept.
 
 ```sh
 wings build --target x86_64-unknown-linux-musl   # for another platform
@@ -57,10 +57,10 @@ In the built folder:
 ./mysite run
 ```
 
-`run` serves until the process is stopped. Run `migrate` before starting a new
-version. The program accepts the commands `wings` does in a project:
-`routes`, `check`, `createsuperuser`, `clearcache`, `agent-key`, and those
-the apps add.
+`run` serves until the process is stopped. Run `migrate` before starting a
+new version. The program also takes the project commands `wings` has
+(`routes`, `check`, `createsuperuser`, `clearcache`, `agent-key`) and any the
+apps add.
 
 A systemd unit:
 
@@ -89,26 +89,27 @@ Cookies go over HTTPS only on a live site, so one of the two is needed.
 
 ## One Server or Several
 
-terndb stores its data in a folder that only one process can open for
-writing, so a site on one server runs one process that serves every request.
+Only one process can write to a terndb folder, so a terndb site runs as one
+process on one server.
 
-To run several servers, use PostgreSQL, and store anything a request might
-need on any server in the database:
+To run several servers, use PostgreSQL and keep anything a request might need
+in the database:
 
 - `[sessions] store = "database"`, or the default signed-cookie sessions,
   which need no storage at all;
 - `[media] store = "database"`, or a custom `media::Storage`, for uploads;
 - the same `[secret] key` on every server.
 
-Failed sign-in counts are already stored in the database, so they apply
-across servers. Each server has a separate cache folder.
+Failed sign-in counts are already in the database, so every server sees
+them. Each server keeps its own cache folder.
 
 ## Containers
 
-The program needs nothing but the folder. A container image can start from
-`scratch` or `distroless` with the built folder copied in. Zone names come from
-the host's zone database. If the image has none, set `tzdata = "all"` under
-`[project]` in `project.toml`, or use only `UTC` ([Time zones](timezones.md)).
+The program needs only its folder, so an image can start from `scratch` or
+`distroless` with the built folder copied in. Time zone names come from the
+host's zone database; if the image has none, set `tzdata = "all"` under
+`[project]` in `project.toml`, or use only `UTC`
+([Time zones](timezones.md)).
 
 ## Going Live
 

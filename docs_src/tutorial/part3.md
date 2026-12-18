@@ -47,9 +47,9 @@ struct PostId {
 ```
 
 The `id` field takes the `{id}` capture. A request for `/blog/abc/` gets a
-400 that names the field, and the view never runs. Fields can
-also come from the query string and from a form or JSON body; a field with a
-default may be left out. [URLs and routing](../topics/urls.md#typed-input)
+400 that names the field, and the view never runs. Fields can also come from
+the query string or a form or JSON body, and a field with a default can be
+left out. [URLs and routing](../topics/urls.md#typed-input)
 has the details.
 
 ## Rows as Structs
@@ -87,10 +87,10 @@ fn shown(ctx: Ctx, r: http::Request, stored: String) -> Result<String, errors::E
 }
 ```
 
-`published()` returns a query that selects the posts whose publication time
-has passed. A draft's `published` is NULL, and a comparison with NULL is never
-true, so drafts are left out. Each view can narrow the query further. `timezone::show` writes a time in the site's zone, `[time] zone` in
-`settings.toml`, or in a zone the visitor chose.
+`published()` returns a query for posts whose publication time has passed.
+A draft's `published` is NULL, which never compares true, so drafts are left
+out. Each view can narrow the query further. `timezone::show` writes a time
+in the site's zone (`[time] zone`) or in a zone the visitor chose.
 
 ## The Index
 

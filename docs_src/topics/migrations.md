@@ -85,10 +85,10 @@ column("post_id", Type::Int).required().references("blog_posts", on_delete: OnDe
 column("country", Type::Text).references("countries", column: "code")
 ```
 
-The database refuses a value that matches no row of the referenced table.
-NULL references nothing and is always allowed in a column that is not
-required. Referencing columns are indexed, so finding the rows that point at
-a row is a lookup, not a scan.
+The database refuses a value that matches no row in the referenced table.
+NULL means no reference, and is allowed unless the column is required.
+Referencing columns are indexed, so finding the rows that point at a row is
+fast.
 
 `on_delete` sets what happens to the referencing rows when the row they point
 at is deleted:
@@ -104,10 +104,8 @@ The default keeps an optional reference from blocking a delete, and keeps a
 required reference from being lost. A cascade follows every reference in the
 same transaction, across as many tables as it reaches.
 
-The admin site uses the references: it offers a picker of rows from the
-referenced table, links to the referenced row, lists the rows that point at a
-row, and shows what a delete will remove before you confirm it
-([The admin site](admin.md)).
+The [admin site](admin.md) uses references for row pickers, links between
+rows, and the list of what a delete will remove.
 
 ## Order Across Apps
 
@@ -129,9 +127,9 @@ apps and their migration lists.
 | `Step::DropUnique(table, columns)` | Drops a unique constraint |
 | `Step::Raw(driver, sql)` | SQL for one driver, run there and skipped on the other |
 
-An added column is NULL in the rows already there, so a required column can be
-added only to an empty table. For a table with rows, add the column as
-optional and fill it, or create a new table and copy the rows into it.
+A new column is NULL in existing rows, so a required column can only be
+added to an empty table. For a table with rows, add the column as optional
+and fill it in, or create a new table and copy the rows over.
 
 A unique constraint ignores rows with NULL in any of its columns. Adding one
 that existing rows already violate is refused.
@@ -169,5 +167,5 @@ client migrates a fresh database for each test ([Testing](testing.md)). In
 code, `wings::db::migrate(settings, migrations)` applies a list and returns
 the ids it applied.
 
-A site whose apps declare no migrations has nothing to migrate. `wings migrate`
-reports that, lists the apps it checked, and opens no database.
+If no app declares a migration, `wings migrate` says so, lists the apps it
+checked, and opens no database.

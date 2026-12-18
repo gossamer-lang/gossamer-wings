@@ -7,11 +7,13 @@ description: Bind HTML forms to structs in Gossamer Wings, validate them field b
 
 Wings has two ways to read what a request sends:
 
-- **Typed input** (`post_with::<In>`) fills a struct before the view runs, and
-  returns a 400 when the request doesn't match. It suits APIs and links, where
-  a bad request is the client's mistake ([URLs and routing](urls.md#typed-input)).
+- **Typed input** (`post_with::<In>`) fills a struct before the view runs
+  and returns a 400 if the request doesn't match. Use it for APIs and links,
+  where a bad request is the client's mistake
+  ([URLs and routing](urls.md#typed-input)).
 - **Forms** (`web::form`) bind inside the view and keep what was typed and
-  any errors, so the page can be shown again. They suit pages people fill in.
+  any errors, so the page can be shown again. Use them for pages people fill
+  in.
 
 ## Binding a Form
 
@@ -34,10 +36,10 @@ fn signup(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
 }
 ```
 
-`form::bind::<T>(r)` reads the request's fields, from a URL-encoded or
-multipart body or a `GET` form's query, into a `T`. Each field is converted
-to its declared type, and each problem, such as a number that doesn't parse
-or a missing required field, is recorded against its field.
+`form::bind::<T>(r)` reads the request's fields (from a URL-encoded or
+multipart body, or a `GET` form's query) into a `T`, converting each to its
+declared type. Problems, such as a number that doesn't parse or a missing
+required field, are recorded against their field.
 
 - A checkbox that is not ticked sends nothing, so a `bool` field the form
   leaves out is `false`.
@@ -59,9 +61,8 @@ A `Form<T>` has:
 
 ## Validation
 
-A type that implements `validate::Validate` checks a bound value. It adds a
-`FieldError` for each broken rule, keyed by field, so people see every
-problem at once:
+A type that implements `validate::Validate` checks a bound value, adding a
+`FieldError` per broken rule so people see every problem at once:
 
 ```gossamer
 impl validate::Validate for Signup {
@@ -85,9 +86,9 @@ characters it must contain, and a list of passwords to refuse.
 
 ## Showing a Form Again
 
-`typed.view()` gives every field of `T` an entry in both maps, empty where
-nothing was typed or nothing is wrong, so a template can read any field
-without checking for it first:
+`typed.view()` gives every field of `T` an entry in both maps (empty when
+nothing was typed or nothing is wrong), so a template can read any field
+without checking first:
 
 ```html
 <form method="post">
@@ -106,7 +107,7 @@ is all empty.
 
 ## CSRF
 
-A form that changes something needs the CSRF check, so another site cannot
+A form that changes something needs a CSRF check, so another site can't
 post it in a visitor's name. Give the page's route and the form's route
 `csrf` and a session:
 
@@ -121,15 +122,15 @@ back in a hidden field. [Security](security.md#csrf) explains the check.
 
 ## Files
 
-A form with `enctype="multipart/form-data"` sends files. `form::bind` reads its
-other fields; the files are in the body, which
+A form with `enctype="multipart/form-data"` sends files. `form::bind` reads
+the other fields. To read the files,
 `std::http::multipart::parse(r.raw_body, multipart::boundary(content_type))`
-splits into parts, each with its `name`, `filename` and `content`. For files
-the site stores, [Uploads](media.md) checks the type and size and saves them.
-The CSRF token travels as a field of the same form.
+splits the body into parts, each with a `name`, `filename` and `content`. To
+store uploads, use [Uploads](media.md), which checks type and size. The CSRF
+token goes in a field of the same form.
 
 ## After a Form Is Handled
 
-When a form succeeds, respond with `redirect`, a `303 See Other`, so
+When a form succeeds, respond with `redirect` (a `303 See Other`) so
 reloading the next page doesn't send the form again. When it has problems,
-respond with the page itself, status 200, filled with what was typed.
+show the page again, filled with what was typed.

@@ -1,6 +1,6 @@
 ---
-title: wings::media - Gossamer Wings
-description: Reference for wings::media: uploaded files and where they are stored.
+title: "wings::media - Gossamer Wings"
+description: "Reference for wings::media: uploaded files and where they are stored."
 ---
 
 # wings::media

@@ -41,10 +41,10 @@ header whatever its case, `""` when absent.
 | `ctx.session(key)`, `ctx.set_session(key, value)` | Session values ([Sessions](sessions.md)) |
 | `ctx.csrf_token()` | The CSRF token, on a route with `csrf` |
 
-`ctx.site` is the site itself: settings, routes, templates, the database pool
-and the mailer. It is built once at startup and shared, read-only, by every
-request. A connection from `ctx.db()` returns to the pool when nothing refers
-to it anymore, usually when the view returns.
+`ctx.site` is the site itself: settings, routes, templates, the database
+pool and the mailer. It is built once at startup, and every request reads the
+same copy. A connection from `ctx.db()` goes back to the pool when it is no
+longer used, usually when the view returns.
 
 ## Responses
 
@@ -59,8 +59,8 @@ to it anymore, usually when the view returns.
 | A redirect | `views::redirect(url)`, a `303 See Other` |
 | Anything else | `http::Response::text(status, body).with_header(name, value)` |
 
-`render` encodes `data` as JSON, so any struct with public or private fields
-works, nested values included. The template reads it by field name
+`render` encodes `data` as JSON, so any struct works, private and nested
+fields included. The template reads it by field name
 ([Templates](templates.md)).
 
 `render_html` inserts each named piece of HTML into the page unchanged. Use it
@@ -106,9 +106,9 @@ Any other error passed up with `?` becomes a 500. The site turns an
   `.message` and `.path`, or plain text when there is none
   ([Write error pages](../howto/error-pages.md)).
 
-The message of a 500 shows only in debug mode, so a failure's details never
-reach a visitor of a live site. The message of a status below 500, such as a
-400 saying what was wrong with the request, shows on both.
+A 500's message appears only in debug mode, so visitors to a live site never
+see failure details. Messages for statuses below 500, such as a 400 saying
+what was wrong with the request, always appear.
 
 A view that panics also returns a 500, and in debug mode shows the debug page
 for the panic.

@@ -1,6 +1,6 @@
 ---
-title: wings::policy - Gossamer Wings
-description: Reference for wings::policy: what a route requires.
+title: "wings::policy - Gossamer Wings"
+description: "Reference for wings::policy: what a route requires."
 ---
 
 # wings::policy

@@ -403,3 +403,47 @@
 .md-typeset table:not([class]) th {
   background: var(--md-code-bg-color);
 }
+
+/* A wider page, so the reference tables of keys, variables and signatures
+   fit beside the navigation. */
+.md-grid {
+  max-width: 90rem;
+}
+
+/* A table fills the text column and sizes its columns to their content, in
+   the page's flow rather than a scroll box of its own. Names in cells wrap
+   only at spaces, never in the middle of an identifier. */
+.md-typeset__scrollwrap {
+  margin: 1em 0;
+  overflow-x: visible;
+}
+
+.md-typeset__table {
+  display: block;
+  margin: 0;
+  padding: 0;
+}
+
+.md-typeset table:not([class]) {
+  display: table;
+  width: 100%;
+  max-width: 100%;
+  overflow: visible;
+}
+
+.md-typeset table:not([class]) code {
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+/* On a phone, a table wider than the screen scrolls sideways instead of
+   squeezing its names. */
+@media screen and (max-width: 44.9375em) {
+  .md-typeset__scrollwrap {
+    overflow-x: auto;
+  }
+
+  .md-typeset table:not([class]) {
+    min-width: 56rem;
+  }
+}

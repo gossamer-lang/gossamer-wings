@@ -96,7 +96,7 @@ The file's details are stored in the `wings_media` table either way.
 
 ## The Admin
 
-A `Bytes` column in the admin takes an upload on its form and offers the file
-as a download ([The admin site](admin.md#files)). That is separate from
-`media::app`, which stores files apart from the tables that use them: store
-an `Item`'s `id` in a column to link it to a row.
+In the admin, a `Bytes` column takes an upload and offers the file as a
+download ([The admin site](admin.md#files)). That stores the file in the row
+itself. `media::app` keeps files separately instead: to link one to a row,
+store the `Item`'s `id` in a column.

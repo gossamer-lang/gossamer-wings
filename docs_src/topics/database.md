@@ -22,10 +22,9 @@ url = "host=127.0.0.1 user=app dbname=mysite"
 pool = 8
 ```
 
-The `wings` command builds the project with the feature named by
-`[database] driver`. Because the driver is fixed at build time, a query calls it directly,
-with no dispatch in between. [Use PostgreSQL](../howto/postgresql.md) has the
-steps.
+`wings` builds the project for the driver named in `[database] driver`, so
+queries call the driver directly. [Use PostgreSQL](../howto/postgresql.md)
+has the steps.
 
 Both run the same migrations and queries, enforce the same constraints, and
 roll back the same way. A site with no migrations and no `[database]` section
@@ -37,10 +36,10 @@ opens no database at all.
 let mut db = ctx.db()?
 ```
 
-`ctx.db()` takes a connection from the site's pool. It returns to the pool
-when nothing refers to it anymore. Outside a view, in a command or a test,
-`wings::db::open(settings)` opens one connection, and
-`wings::db::open_read_only(settings)` one that can never write.
+`ctx.db()` takes a connection from the site's pool; it goes back when
+nothing uses it. Outside a view, in a command or a test,
+`wings::db::open(settings)` opens a connection, and
+`wings::db::open_read_only(settings)` a read-only one.
 
 ## Rows as Structs
 
@@ -69,9 +68,9 @@ A column that may be NULL decodes into an `Option` of its type.
 
 ## The Query Builder
 
-Statements are built from values and rendered for the database. Values
-are always bound as arguments, never pasted into SQL text, so a value cannot
-change what a statement does.
+Statements are built from values, which are always passed as bound
+arguments, never pasted into SQL, so a value can't change what a statement
+does.
 
 ```gossamer
 use {sqlx, sqlx::query, sqlx::query::Op}
@@ -131,11 +130,10 @@ database's dialect:
 let rows = sqlx::fetch_all::<Line>(&mut db, "SELECT p.title, u.username FROM blog_posts p JOIN auth_users u ON u.id = p.author_id WHERE p.id = $1", #[sql::Value::Int(id)])?
 ```
 
-`fetch_all`, `fetch_one` and `fetch_optional` read rows as the builder's
-functions do. The text is sent as written, so it is tied to one database
+`fetch_all`, `fetch_one` and `fetch_optional` read rows like the builder's
+functions. The text is sent as written, so it only works on one database
 (terndb, for example, has no joins). `query::raw(driver, text, args)` makes a
-statement for one driver. The builder's functions run it on that driver and
-refuse it on any other.
+statement for one driver; the builder's functions refuse it on any other.
 
 A statement whose shape never changes can be rendered once, while compiling:
 
@@ -156,16 +154,15 @@ let id = sqlx::atomic(&mut db, |tx| {
 })?
 ```
 
-Inside, each statement sees the ones before it. Other connections see none of
-them until the commit. On terndb, a transaction locks the database for writing
-from its first write until it ends, and other connections' reads wait for the
-commit.
+Inside, each statement sees the earlier ones; other connections see nothing
+until the commit. On terndb, a transaction holds the write lock from its
+first write until it ends, and reads on other connections wait for it.
 
 ## Constraint Errors
 
 The database refuses a write that breaks a unique constraint, leaves a
-required column empty, or references a row that does not exist. The
-connection reports which one, so a view can tell the visitor what went wrong:
+required column empty, or references a missing row. The connection says
+which, so a view can tell the visitor:
 
 ```gossamer
 let saved = sqlx::insert(&mut db, query::insert("auth_users").set("username", name))
@@ -181,6 +178,6 @@ other two. Each works the same on terndb and PostgreSQL.
 
 ## Without a Database
 
-A site with no migrations and no `[database]` section has no database:
-nothing is opened or created on disk, `wings migrate` reports that no app
-declares a table, and `ctx.db()` returns an error saying how to add one.
+A site with no migrations and no `[database]` section has no database.
+Nothing is created on disk, `wings migrate` says no app declares a table, and
+`ctx.db()` returns an error explaining how to add one.

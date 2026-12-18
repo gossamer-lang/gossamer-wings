@@ -1,6 +1,6 @@
 ---
-title: wings::test - Gossamer Wings
-description: Reference for wings::test: the test client and test databases.
+title: "wings::test - Gossamer Wings"
+description: "Reference for wings::test: the test client and test databases."
 ---
 
 # wings::test

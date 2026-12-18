@@ -1,6 +1,6 @@
 ---
-title: wings::contrib - Gossamer Wings
-description: Reference for wings::contrib: feeds, sitemaps, Markdown pages and zip downloads.
+title: "wings::contrib - Gossamer Wings"
+description: "Reference for wings::contrib: feeds, sitemaps, Markdown pages and zip downloads."
 ---
 
 # wings::contrib
