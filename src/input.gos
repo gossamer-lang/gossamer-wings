@@ -70,7 +70,7 @@ pub fn fields_of<In>() -> Fields<In> {
 fn sample_of<In>(start: String) -> Option<In> {
     let sample = json::decode::<In>(start).ok()?
     let texts = typeInfo::<In>().map(|(name, ty)| (name, if ty.contains("bool") { "true" } else { "1" }))
-    let written = overwrite::<In>(sample, texts, #[], |_name| true)?
+    let written = overwrite::<In>(sample, texts, http::Request { method: "GET", path: "/" }, |_name| true)?
     if json::encode(sample).ok()? == json::encode(written).ok()? { None } else { Some(sample) }
 }
 
@@ -117,7 +117,7 @@ fn object_text(members: Vec<(String, String)>) -> String {
 pub fn decode<In>(r: http::Request, params: Vec<(String, String)>, fields: Frozen<Fields<In>>) -> Result<In, HttpError> {
     let content = if r.body == "" { "" } else { content_type(r) }
     if content != JSON && content != FORM {
-        if let Some(value) = decode_text::<In>(params, r.query_pairs, fields) {
+        if let Some(value) = decode_text::<In>(params, r, fields) {
             return Ok(value)
         }
     }
@@ -127,19 +127,19 @@ pub fn decode<In>(r: http::Request, params: Vec<(String, String)>, fields: Froze
 // `In` with each field parsed from its text in the captures or the query.
 // `None` if a required field is missing or a value does not parse;
 // `decode_document` then writes the 400 message.
-fn decode_text<In>(params: Vec<(String, String)>, query: Vec<(String, String)>, fields: Frozen<Fields<In>>) -> Option<In> {
-    if let Some(sample) = fields.sample && let Some(value) = overwrite::<In>(sample, params, query, |_name| true) {
+fn decode_text<In>(params: Vec<(String, String)>, r: http::Request, fields: Frozen<Fields<In>>) -> Option<In> {
+    if let Some(sample) = fields.sample && let Some(value) = overwrite::<In>(sample, params, r, |_name| true) {
         return Some(value)
     }
-    overwrite::<In>(json::decode::<In>(fields.start?).ok()?, params, query, |name| fields.required.contains(name))
+    overwrite::<In>(json::decode::<In>(fields.start?).ok()?, params, r, |name| fields.required.contains(name))
 }
 
-// `base` with each field found in the captures or the query parsed from its
-// text. `None` if a required field is missing or a value does not parse.
-fn overwrite<In>(base: In, params: Vec<(String, String)>, query: Vec<(String, String)>, required: Fn(String) -> bool) -> Option<In> {
+// `base` with each field found in the captures or the query of `r` parsed from
+// its text. `None` if a required field is missing or a value does not parse.
+fn overwrite<In>(base: In, params: Vec<(String, String)>, r: http::Request, required: Fn(String) -> bool) -> Option<In> {
     let mut value = base
     for (name, ty) in typeInfo::<In>() {
-        match text_of(params, query, name) {
+        match text_of(params, r, name) {
             None => if required(name) { return None }
             Some(text) => match ty {
                 "i64" => field_of(value, name) = text.to_i64()?
@@ -164,14 +164,11 @@ fn finite(text: String) -> Option<f64> {
     text.to_f64().filter(|n| n.abs() <= f64::MAX)
 }
 
-fn text_of(params: Vec<(String, String)>, query: Vec<(String, String)>, name: String) -> Option<String> {
+fn text_of(params: Vec<(String, String)>, r: http::Request, name: String) -> Option<String> {
     for (key, text) in params {
         if key == name { return Some(text) }
     }
-    for (key, text) in query {
-        if key == name { return Some(text) }
-    }
-    None
+    r.query_value(name)
 }
 
 // Decodes `In` through a JSON object built from the captures, the query, and

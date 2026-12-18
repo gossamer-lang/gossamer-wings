@@ -15,7 +15,7 @@ guides and reference.
 Download the `wings` command from the
 [releases page](https://github.com/gossamer-lang/gossamer-wings/releases): packages for
 Linux (`.deb`, `.rpm`, AppImage, tarball), FreeBSD, macOS and Windows (installer and zip).
-Wings also needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.93.2
+Wings also needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.93.3
 or newer on the `PATH`.
 
 ```sh

@@ -16,7 +16,7 @@ concurrency:
 env:
   GOSSAMER_REPO: gossamer-lang/gossamer
   # The toolchain release Wings requires.
-  GOSSAMER_VERSION: v0.93.2
+  GOSSAMER_VERSION: v0.93.3
   RUSTUP_TOOLCHAIN: 1.95.0
 
 jobs:

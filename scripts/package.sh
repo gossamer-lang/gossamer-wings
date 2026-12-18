@@ -110,7 +110,7 @@ notices() {
     local dir="$1"
     mkdir -p "$dir"
     cp "$root/LICENSE" "$dir/LICENSE.txt"
-    printf '%s %s\n%s\nThe project commands (run, migrate, routes, check, mcp) build the project with the Gossamer toolchain, gos 0.93.2 or newer, which must be on the PATH.\n%s\n' \
+    printf '%s %s\n%s\nThe project commands (run, migrate, routes, check, mcp) build the project with the Gossamer toolchain, gos 0.93.3 or newer, which must be on the PATH.\n%s\n' \
         "$exe" "$version" "$comment." "$homepage" > "$dir/README.txt"
 }
 

@@ -16,4 +16,4 @@
 - OpenAPI descriptions, WebSockets, and observers for logging and metrics.
 - MCP tools for coding agents, and a debug page in development.
 - A test client, and a build to a single native binary.
-- Requires Gossamer 0.93.2.
+- Requires Gossamer 0.93.3.
