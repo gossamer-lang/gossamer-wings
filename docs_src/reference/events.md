@@ -1,6 +1,6 @@
 ---
-title: wings::events - Gossamer Wings
-description: Reference for wings::events: request events and observers.
+title: "wings::events - Gossamer Wings"
+description: "Reference for wings::events: request events and observers."
 ---
 
 # wings::events

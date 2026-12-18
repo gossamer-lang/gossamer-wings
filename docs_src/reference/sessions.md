@@ -1,6 +1,6 @@
 ---
-title: wings::sessions - Gossamer Wings
-description: Reference for wings::sessions: session stores and their table.
+title: "wings::sessions - Gossamer Wings"
+description: "Reference for wings::sessions: session stores and their table."
 ---
 
 # wings::sessions

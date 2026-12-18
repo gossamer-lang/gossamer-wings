@@ -1,6 +1,6 @@
 ---
-title: wings::urls - Gossamer Wings
-description: Reference for wings::urls: routes, patterns, typed input and the route table.
+title: "wings::urls - Gossamer Wings"
+description: "Reference for wings::urls: routes, patterns, typed input and the route table."
 ---
 
 # wings::urls

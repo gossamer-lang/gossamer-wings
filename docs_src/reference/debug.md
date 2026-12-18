@@ -1,6 +1,6 @@
 ---
-title: wings::debug - Gossamer Wings
-description: Reference for wings::debug: the debug pages.
+title: "wings::debug - Gossamer Wings"
+description: "Reference for wings::debug: the debug pages."
 ---
 
 # wings::debug

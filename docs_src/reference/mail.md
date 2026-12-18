@@ -1,6 +1,6 @@
 ---
-title: wings::mail - Gossamer Wings
-description: Reference for wings::mail: the site's mailer.
+title: "wings::mail - Gossamer Wings"
+description: "Reference for wings::mail: the site's mailer."
 ---
 
 # wings::mail

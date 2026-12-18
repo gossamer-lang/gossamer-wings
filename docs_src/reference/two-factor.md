@@ -1,6 +1,6 @@
 ---
-title: wings::two_factor - Gossamer Wings
-description: Reference for wings::two_factor: authenticator apps (TOTP) and recovery codes.
+title: "wings::two_factor - Gossamer Wings"
+description: "Reference for wings::two_factor: authenticator apps (TOTP) and recovery codes."
 ---
 
 # wings::two_factor

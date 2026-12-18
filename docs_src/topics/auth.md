@@ -12,10 +12,9 @@ in and out. Add it to the apps:
 wings::main(#[auth::app(), blog::app()])
 ```
 
-Its migrations create `auth_users`, `auth_groups`, `auth_memberships`,
-`auth_grants` and the tables for sign-in codes, reset links, failed attempts,
-API keys, authenticator apps (`auth_totp`) and accounts at other sites
-(`auth_identities`).
+Its migrations create the user, group and permission tables, plus tables
+for sign-in codes, reset links, failed sign-ins, API keys, authenticator apps
+and accounts at other sites.
 
 ## The Pages
 
@@ -31,31 +30,27 @@ API keys, authenticator apps (`auth_totp`) and accounts at other sites
 | `accounts/oidc/{provider}/login/` | Starts signing in with a provider from `[oidc]` |
 | `accounts/oidc/{provider}/callback/` | Where the provider sends the visitor back |
 
-Each page has a template that comes with Wings, used until the project writes
-one of the same name: `auth/base.html`, `auth/login.html`,
-`auth/two_factor.html`, `auth/reset.html`, `auth/reset_confirm.html`,
-`auth/two_factor_settings.html`, `auth/two_factor_app.html`,
-`auth/recovery_codes.html` and `auth/oidc_error.html`. Write
-`templates/auth/login.html` to change the sign-in page. The sign-in page gets
-`.providers`, a link (`.url`, `.label`) for each `[oidc]` provider.
+Each page uses a template that ships with Wings. To change one, add a
+template with the same name, such as `templates/auth/login.html`.
+[Template data](../reference/template-data.md#the-account-pages) lists the
+templates and what each one gets.
 
-A sign-in form sends `login`, `password` and `next`. After signing in, the
-visitor goes to `next` when it is a path on this site, or to
-`[auth] redirect_url`.
+After signing in, the visitor goes to the form's `next` if it is a path on
+this site, and otherwise to `[auth] redirect_url`.
 
 ## Requiring a User
 
-A route requires a signed-in user with `login_required()`, and a permission
-with `login_required(permission: ...)`:
+`login_required()` makes a route require a signed-in user, and
+`login_required(permission: ...)` a permission:
 
 ```gossamer
 urls::get("drafts/", drafts, policy: login_required(permission: "blog.edit"))
 urls::get("staff/", staff_home, policy: login_required(staff: true))
 ```
 
-A visitor who is not signed in is sent to `[auth] login_url`, then back. A
-user without the permission gets a 403. `login_required` also turns on the
-route's CSRF check, so its forms carry the token ([Security](security.md#csrf)). The view reads the user:
+Visitors who aren't signed in go to `[auth] login_url` and come back after
+signing in. Users without the permission get a 403. `login_required` also
+turns on the route's [CSRF check](security.md#csrf). The view reads the user:
 
 ```gossamer
 fn drafts(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
@@ -65,8 +60,9 @@ fn drafts(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
 }
 ```
 
-`ctx.user()` returns the user on any route with a session, so a page can show
-"Signed in as ..." without requiring it. A page gets the user as `.user`.
+`ctx.user()` works on any route with a session, so a page can show
+"Signed in as ..." without requiring sign-in. Templates get the user as
+`.user`.
 
 ## Users
 
@@ -79,8 +75,8 @@ let found = auth::find_user(&mut db, "ada@example.com")?
 let checked = auth::authenticate(&mut db, "ada", "correct horse battery")?
 ```
 
-Passwords are hashed with Argon2id; the password itself is never stored. A
-taken username is an error saying so. A user may be:
+Passwords are stored as Argon2id hashes. Creating a user with a taken
+username is an error. A user can be:
 
 - **active** (`is_active`): only an active user can sign in;
 - **staff** (`is_staff`): may use the admin site, within their permissions;
@@ -91,7 +87,7 @@ taken username is an error saying so. A user may be:
 ## Groups and Permissions
 
 A permission is a name, such as `blog.publish`. Grant it to a user, or to a
-group so that all its members have it:
+group to give it to every member:
 
 ```gossamer
 auth::grant(&mut db, user_id, "blog.publish")?
@@ -101,75 +97,69 @@ auth::add_to_group(&mut db, user_id, editors)?
 let held = auth::permissions_of(&mut db, user_id)?
 ```
 
-`user.has_perm(name)` returns whether a user has a permission. The admin
-site's permissions are named `admin.<table>.<action>` ([The admin site](admin.md)).
-In the admin, a user's page has checkboxes for their groups and permissions,
-and a group's page for its permissions and members, covering every permission
-the admin and the site's routes use.
+`user.has_perm(name)` checks one. Admin permissions are named
+`admin.<table>.<action>` ([The admin site](admin.md)). In the admin, a user's
+page has checkboxes for their groups and permissions, and a group's page for
+its permissions and members.
 
 ## Signing In and Out in Code
 
-`auth::login(ctx, account)` signs a user in on the current request's session,
-under a new session id. `auth::logout(ctx)` signs them out and ends the
-session. Both need a route with a session.
+`auth::login(ctx, account)` signs a user in, with a new session id.
+`auth::logout(ctx)` signs them out. Both need a route with a session.
 
 ## Sessions and Passwords
 
-A signed-in session stores a fingerprint of the user's password hash. When the
-password changes, every session that began before it ends, on every device.
-With sessions in the database, `sessions::end_for_user` ends a user's sessions
-directly ([Sessions](sessions.md)).
+Changing a password signs the user out on every device: each session keeps
+a fingerprint of the password hash and ends when it no longer matches. With
+[database sessions](sessions.md), `sessions::end_for_user` ends a user's
+sessions directly.
 
 ## Throttling
 
-Failed sign-ins are counted per address and name (five), per address
-(twenty) and per name (fifty), over ten minutes. Past a limit the sign-in page
-returns 429 until the window passes. The counts are kept in the database, so
-they apply across every server of a site.
+Failed sign-ins are limited per ten minutes: five per address and name,
+twenty per address, and fifty per name. Past a limit the sign-in page returns
+429 until the window passes. The counts are stored in the database, so they
+apply on every server.
 
-Reset mails are capped at five per address and three per email over the same
-ten minutes. Past a cap the reset page responds as usual but sends nothing.
+Password reset mails are limited to five per address and three per email in
+the same window. Past that, the reset page looks the same but sends nothing.
 
 ## Two-Factor Sign-In
 
-At `accounts/settings/two-factor/` a user picks what sign-in asks for after
-their password:
+At `accounts/settings/two-factor/`, users choose what sign-in asks for after
+the password:
 
-- **An authenticator app** (Google Authenticator, 1Password, Authy and the
-  like). `accounts/settings/two-factor/app/` shows a QR code, and a code from
-  the app turns it on. The page then shows ten recovery codes, once; each
-  signs in once in place of the app, for a lost phone. Setting the app up
-  again makes new recovery codes.
-- **A code by email**: a six-digit code, mailed after the password, that works
-  once, for five minutes. Mail must be set up ([Mail](mail.md)).
-- **Nothing more.**
+- **An authenticator app** (Google Authenticator, 1Password, Authy...). The
+  setup page shows a QR code, and a code from the app turns it on. It then
+  shows ten recovery codes, once, for a lost phone; each works once. Setting
+  the app up again replaces them.
+- **An emailed code**: six digits, valid once for five minutes. Needs
+  [mail](mail.md).
+- **Nothing.**
 
-An app code works once: the same code cannot sign in twice, even within its
-30 seconds. Three wrong codes end a sign-in attempt, and ten wrong codes for a
-user within ten minutes stop the page from taking more for the rest of the
-window, however many times the password is entered again.
+Each app code works only once. Three wrong codes end a sign-in attempt, and
+ten in ten minutes block further tries until the window passes.
 
-The app's secret is stored encrypted with a key derived from `[secret] key`,
-so a copy of the database alone cannot make codes. Changing `[secret] key`
-turns every app off: users sign in with a recovery code and set the app up
-again. Authenticator apps show the site's host as its name; set
-`[auth] totp_issuer` to show another.
+App secrets are encrypted with a key derived from `[secret] key`, so a copy
+of the database alone can't generate codes. This also means changing
+`[secret] key` turns off every app: users sign in with a recovery code and
+set it up again. Apps show the site's host as its name; set
+`[auth] totp_issuer` to change it.
 
-The second factor also applies when the first is another site (below).
+The second factor also applies after signing in with another site.
 
 ## Password Resets
 
-`accounts/password/reset/` mails a link to the address a user gave. The link
-works once, for `[auth] reset_ttl_secs` (an hour). The page responds the same
-whether or not the address belongs to a user, so it cannot be used to find
-out who has an account. Set `[server] base_url` so mailed links use the
-site's address.
+`accounts/password/reset/` mails a link that works once, for
+`[auth] reset_ttl_secs` (an hour). The page looks the same whether or not the
+address has an account, so it can't be used to find users. Set
+`[server] base_url` so mailed links use the site's real address.
 
 ## Signing In with Another Site
 
 Visitors can sign in with Google, GitHub, GitLab or any OpenID Connect
-provider. Register the site with the provider, with
-`https://<your site>/accounts/oidc/<name>/callback/` as the redirect URI, and
+provider. Register your site with the provider, using
+`https://<your site>/accounts/oidc/<name>/callback/` as the redirect URI, then
 add a table under `[oidc]`:
 
 ```toml
@@ -187,37 +177,35 @@ client_id = "wings"
 link_by_email = true
 ```
 
-The table's name is the URL segment. The names `google`, `github` and
-`gitlab` are presets that fill in the provider's endpoints and scopes; any
-other name needs an `issuer`, whose endpoints are read from its OpenID
-configuration. A plain OAuth 2.0 provider without OpenID Connect gives
-`authorization_endpoint`, `token_endpoint`, `userinfo_endpoint`, and the
-userinfo fields that hold the user's id, email and username
-(`subject_field`, `email_field`, `username_field`). Set `preset` to use a
-preset under another name. Keep `client_secret` out of the file:
-`GOSWINGS_OIDC_<NAME>_CLIENT_SECRET` sets it.
+The table name appears in the URL. `google`, `github` and `gitlab` are
+presets with the endpoints filled in. Other names need an `issuer`, and Wings
+reads the endpoints from its OpenID configuration. For a plain OAuth 2.0
+provider, give `authorization_endpoint`, `token_endpoint` and
+`userinfo_endpoint`, plus the userinfo fields for the id, email and username
+(`subject_field`, `email_field`, `username_field`). `preset` uses a preset
+under another name. Keep `client_secret` out of the file: set
+`GOSWINGS_OIDC_<NAME>_CLIENT_SECRET` instead.
 
-The sign-in page links to each provider. A sign-in carries a random state,
-a nonce and a PKCE challenge, so a callback another site started is refused,
-and the ID token's signature, issuer, audience and nonce are checked against
-the provider's published keys.
+The sign-in page links to each provider. Wings checks the state, nonce and
+PKCE verifier when the visitor comes back, and verifies the ID token's
+signature, issuer and audience.
 
-An account at a provider is linked to one user in `auth_identities`. The
-first time someone signs in with a provider account:
+The first time someone signs in with a provider account, Wings links it to a
+user:
 
-- if they are already signed in here, the provider account is linked to them;
-- otherwise, with `link_by_email = true`, it is linked to the user with the
-  same email, if the provider says it verified that email (GitHub's emails
-  never count as verified);
-- otherwise, with `create_users = true` (the default), a new user is made,
-  named after the provider's username or the email, with no password;
+- the user who is already signed in, if any;
+- otherwise, with `link_by_email = true`, the user with the same email, if
+  the provider verified it (GitHub emails never count as verified);
+- otherwise, with `create_users = true` (the default), a new user with no
+  password, named after the provider's username or email;
 - otherwise the sign-in is refused.
 
-`identity::link(&mut db, user_id, issuer, subject)` links an account in code.
+`identity::link(&mut db, user_id, issuer, subject)` links an account from
+code.
 
 ## Bearer Tokens
 
-A route for programs rather than browsers takes a token in
+Routes for programs rather than browsers take a token in
 `Authorization: Bearer <token>`:
 
 ```gossamer
@@ -225,18 +213,17 @@ urls::get("api/notes/", list_notes, policy: bearer_required())
 urls::post("api/notes/", add_note, policy: bearer_required(permission: "notes.write"))
 ```
 
-A request without a token, or with one no backend accepts, gets a 401 with
-`WWW-Authenticate: Bearer`. A token request has no session and needs no CSRF
-token, because a browser never adds the header by itself. To accept either a
-browser's session or a token on one route, set both:
+Without a valid token, the response is a 401 with
+`WWW-Authenticate: Bearer`. Token requests have no session and need no CSRF
+token, because browsers never send that header on their own. To accept a
+session or a token on one route, set both:
 `Policy { bearer: Some(true), session: Some(true), login: login_required().login }`.
 
-Two backends read tokens: `api_key` (on by default) takes the keys below, and
-`jwt` takes tokens from an identity provider.
+Two backends read tokens: `api_key` (on by default) and `jwt`.
 
 ## API Keys
 
-Agents and other programs reach the site with API keys:
+Programs and agents can use API keys:
 
 ```sh
 wings agent-key ada laptop
@@ -247,15 +234,15 @@ let key = auth::create_api_key(&mut db, user_id, "laptop")?
 auth::revoke_api_key(&mut db, key)?
 ```
 
-A key is shown once; the site stores only its digest. A request sends it as
-`Authorization: Bearer <key>`, to a `bearer_required` route or to the agent
-endpoint ([Agents](../agents.md)).
+The key is shown once; only its digest is stored. Send it as
+`Authorization: Bearer <key>` to a `bearer_required` route or to the
+[agent endpoint](../agents.md).
 
 ## JWTs from an Identity Provider
 
-When users already have accounts at an identity provider (Auth0, Keycloak,
-Microsoft Entra, Okta, Zitadel), a program can send the access token the
-provider issued. Turn on the `jwt` backend and say whose tokens to accept:
+If your users have accounts at an identity provider (Auth0, Keycloak,
+Microsoft Entra, Okta, Zitadel), programs can send the access tokens it
+issues. Turn on the `jwt` backend and name the issuer:
 
 ```toml
 [auth]
@@ -266,31 +253,28 @@ issuer = "https://example.eu.auth0.com/"
 audiences = ["https://api.example.com"]
 ```
 
-The provider's signing keys come from its OpenID configuration (or
-`jwks_url`), and are fetched again when they expire or a token names a key
-the site has not seen. A token must carry the issuer and one of the audiences,
-be signed with one of `algorithms` (RS256, RS384, RS512, ES256 and EdDSA by
-default) and be within its `exp` and `nbf`, give or take `leeway_secs`. HMAC
-tokens are never checked against published keys. For tokens signed with one
-fixed key, set `public_key` to its PEM file; for tokens signed with a shared
-secret, set `GOSWINGS_JWT_SECRET` and `algorithms = ["HS256"]`.
+Wings reads the provider's signing keys from its OpenID configuration (or
+`jwks_url`), and fetches them again when they expire or a token uses a new
+key. A token must name the issuer and one of the audiences, use one of
+`algorithms` (RS256, RS384, RS512, ES256 and EdDSA by default), and be within
+its `exp` and `nbf`, allowing `leeway_secs`. For tokens signed with a single
+key, set `public_key` to its PEM file. For a shared secret, set
+`GOSWINGS_JWT_SECRET` and `algorithms = ["HS256"]`.
 
-A token's issuer and subject (`sub`) name a user through `auth_identities`,
-as for signing in with a provider, so someone who signed in with
-`[oidc.work]` is the same user when a program sends their token from the same
-issuer. `create_users = true` makes a user for a subject the site has not
-seen, and `link_by_email = true` links one by verified email; both are off by
-default. The token's scopes (`scope`, or `scp`) become permissions named
-`scope:<name>`, so `bearer_required(permission: "scope:notes.read")`
-requires one.
+A token's issuer and subject (`sub`) map to a user the same way provider
+sign-in does, so someone who signed in with `[oidc.work]` is the same user
+when a program sends their token. `create_users` and `link_by_email`, both
+off by default, handle subjects the site hasn't seen. The token's scopes
+become permissions named `scope:<name>`, so
+`bearer_required(permission: "scope:notes.read")` requires that scope.
 
-Wings checks tokens; it does not issue them. Sessions stay in cookies, where
-signing out and changing a password end them at once.
+Wings only checks tokens; it doesn't issue them. Browser sessions stay in
+cookies, so signing out and changing a password take effect at once.
 
 ## Backends
 
-A backend recognises users. `[auth] backends` lists the ones in use, in the
-order they are tried:
+A backend recognises users. `[auth] backends` lists the ones in use, in
+the order they are tried:
 
 | Backend | Recognises |
 |---|---|
@@ -298,8 +282,8 @@ order they are tried:
 | `api_key` | `Authorization: Bearer wk_...` keys from `create_api_key` |
 | `jwt` | `Authorization: Bearer` JWTs, as `[jwt]` says |
 
-The default is `["password", "api_key"]`. An app can offer its own, for a
-company directory for example, and the project turns it on by name:
+The default is `["password", "api_key"]`. An app can add its own, such as
+a company directory, and the project turns it on by name:
 
 ```gossamer
 fn directory() -> auth::Backend {
@@ -322,11 +306,10 @@ wings::App { name: "corp", backends: #[directory()] }
 backends = ["directory", "password"]
 ```
 
-`sign_in` checks a name and password and returns the account; `bearer`
-checks a token and returns an `auth::Bearer` (the user, and a name for the
-token that rate limits count against). A backend returns `None` for a
-request it does not recognise, and the next is tried. A name that no app
-offers is an error when the site starts.
+`sign_in` checks a name and password and returns the account. `bearer`
+checks a token and returns an `auth::Bearer`: the user, plus a name for the
+token that rate limits use. Return `None` to let the next backend try.
+Listing a name no app offers stops the site at startup.
 
 ## Settings
 

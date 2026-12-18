@@ -1,6 +1,6 @@
 ---
-title: wings::templates - Gossamer Wings
-description: Reference for wings::templates: finding and rendering templates.
+title: "wings::templates - Gossamer Wings"
+description: "Reference for wings::templates: finding and rendering templates."
 ---
 
 # wings::templates

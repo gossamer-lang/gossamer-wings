@@ -69,7 +69,7 @@ Sessions, CSRF tokens and mailed links are signed with keys derived from
 `[secret] key`, one per use, so a key leaked from one use can't be used for
 another. `wings new` writes a random key into `settings.toml`. On a live site,
 set it in `GOSWINGS_SECRET_KEY` and keep it out of the file. Changing it ends
-every session.
+every session and turns off every authenticator app.
 
 A site that signs anything refuses to start without a key, except in debug
 mode, which generates a temporary one that lasts until the process ends.

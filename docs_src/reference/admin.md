@@ -1,6 +1,6 @@
 ---
-title: wings::admin - Gossamer Wings
-description: Reference for wings::admin: the admin site and how it shows each table.
+title: "wings::admin - Gossamer Wings"
+description: "Reference for wings::admin: the admin site and how it shows each table."
 ---
 
 # wings::admin

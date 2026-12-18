@@ -133,9 +133,8 @@ fn publish_due(settings: Settings, args: Vec<String>) -> Result<(), errors::Erro
 }
 ```
 
-`wings publish-due` runs it. A name is lowercase letters, digits, `-` and
-`_`, and may not be one of the built-in commands; two apps may not add the
-same name. [Add a command](../howto/commands.md) shows an example.
+`wings publish-due` runs it. Names use lowercase letters, digits, `-` and
+`_`, can't reuse a built-in command, and must be unique across apps. [Add a command](../howto/commands.md) shows an example.
 
 ## Settings
 

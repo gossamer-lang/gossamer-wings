@@ -1,6 +1,6 @@
 ---
-title: wings::agents - Gossamer Wings
-description: Reference for wings::agents: tools for AI agents and the production endpoint.
+title: "wings::agents - Gossamer Wings"
+description: "Reference for wings::agents: tools for AI agents and the production endpoint."
 ---
 
 # wings::agents
