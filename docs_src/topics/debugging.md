@@ -1,5 +1,5 @@
 ---
-title: Debugging - Gossamer Wings
+title: Debugging
 description: Find what went wrong in a Gossamer Wings site - the debug page for errors and panics, the 404 page that lists routes, wings check, and the development tools.
 ---
 

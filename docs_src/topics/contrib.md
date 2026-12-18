@@ -1,5 +1,5 @@
 ---
-title: Feeds, sitemaps and Markdown - Gossamer Wings
+title: Feeds, sitemaps and Markdown
 description: Atom feeds, sitemaps, Markdown pages and zip downloads in Gossamer Wings.
 ---
 

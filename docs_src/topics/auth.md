@@ -1,5 +1,5 @@
 ---
-title: Users and permissions - Gossamer Wings
+title: Users and permissions
 description: Gossamer Wings users - sign-in pages, requiring a user or a permission on a route, groups and permissions, authenticator apps and emailed codes, signing in with Google or GitHub, bearer tokens, JWTs, backends, password resets, throttling and API keys.
 ---
 

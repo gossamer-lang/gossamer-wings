@@ -1,5 +1,5 @@
 ---
-title: "Tutorial 4: Forms - Gossamer Wings"
+title: "Tutorial 4: Forms"
 description: Add a comments table in a second migration, then a comment form with validation, CSRF protection and a redirect after posting.
 ---
 

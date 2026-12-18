@@ -1,5 +1,5 @@
 ---
-title: Offer a tool to agents - Gossamer Wings
+title: Offer a tool to agents
 description: Let AI agents call a Gossamer Wings site over MCP - a typed tool, trying it in development, and turning on the production endpoint with API keys.
 ---
 

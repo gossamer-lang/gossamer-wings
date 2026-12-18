@@ -1,5 +1,5 @@
 ---
-title: Mail - Gossamer Wings
+title: Mail
 description: Send mail from a Gossamer Wings site through SMTP, or print it, write it to files, or keep it for tests.
 ---
 

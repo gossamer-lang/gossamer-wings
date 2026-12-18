@@ -1,5 +1,5 @@
 ---
-title: Observers and middleware - Gossamer Wings
+title: Observers and middleware
 description: Watch every request in Gossamer Wings with observers, and wrap the whole site in std::http middleware listed in settings.
 ---
 

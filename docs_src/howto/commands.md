@@ -1,5 +1,5 @@
 ---
-title: Add a command - Gossamer Wings
+title: Add a command
 description: Add a command to the wings tool from a Gossamer Wings app, with arguments and the site's database.
 ---
 

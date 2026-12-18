@@ -1,5 +1,5 @@
 ---
-title: Templates - Gossamer Wings
+title: Templates
 description: Gossamer Wings templates - Go template syntax, escaping by context, extending a base page, where templates are found, and the functions a template can call.
 ---
 

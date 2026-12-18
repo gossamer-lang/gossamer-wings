@@ -1,5 +1,5 @@
 ---
-title: "Tutorial 6: Static files - Gossamer Wings"
+title: "Tutorial 6: Static files"
 description: Give an app a stylesheet, link it from a template, and see how Wings serves static files under a content hash so browsers can keep them.
 ---
 

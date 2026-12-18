@@ -1,5 +1,5 @@
 ---
-title: Write error pages - Gossamer Wings
+title: Write error pages
 description: Give a Gossamer Wings site custom pages for 404, 500 and other errors.
 ---
 

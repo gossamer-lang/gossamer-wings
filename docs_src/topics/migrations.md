@@ -1,5 +1,5 @@
 ---
-title: Migrations - Gossamer Wings
+title: Migrations
 description: Declare and change tables in Gossamer Wings migrations - column types, required columns, references between tables, delete rules, indexes, unique constraints and driver-specific SQL.
 ---
 

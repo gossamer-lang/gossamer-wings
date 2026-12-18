@@ -1,5 +1,5 @@
 ---
-title: About - Gossamer Wings
+title: About
 description: Gossamer Wings is a full-stack web framework for Gossamer. Apache 2.0 licensed.
 ---
 

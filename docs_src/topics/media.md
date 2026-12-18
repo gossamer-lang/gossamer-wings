@@ -1,5 +1,5 @@
 ---
-title: Uploads - Gossamer Wings
+title: Uploads
 description: Take and serve uploaded files in Gossamer Wings - types read from the bytes, size limits per kind, range requests, private files, and storage in a folder, the database or anywhere else.
 ---
 

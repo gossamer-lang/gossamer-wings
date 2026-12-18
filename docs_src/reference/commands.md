@@ -1,5 +1,5 @@
 ---
-title: Commands - Gossamer Wings
+title: Commands
 description: Every wings command and the commands a Gossamer Wings project's program accepts, with their arguments.
 ---
 

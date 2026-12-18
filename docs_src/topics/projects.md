@@ -1,5 +1,5 @@
 ---
-title: Projects and apps - Gossamer Wings
+title: Projects and apps
 description: How a Gossamer Wings site is made of a project and apps, what an App contains, the wings command and the commands an app adds.
 ---
 

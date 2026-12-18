@@ -1,5 +1,5 @@
 ---
-title: "wings::events - Gossamer Wings"
+title: "wings::events"
 description: "Reference for wings::events: request events and observers."
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: Databases and queries - Gossamer Wings
+title: Databases and queries
 description: Gossamer Wings databases - terndb and PostgreSQL, connections, the sqlx query builder, decoding rows into structs, raw SQL, transactions and constraint errors.
 ---
 

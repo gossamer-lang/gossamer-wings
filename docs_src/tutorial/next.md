@@ -1,5 +1,5 @@
 ---
-title: What next - Gossamer Wings
+title: What next
 description: Where to go after the Gossamer Wings tutorial - topic guides, how-to guides and the reference.
 ---
 

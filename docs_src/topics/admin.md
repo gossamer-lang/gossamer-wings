@@ -1,5 +1,5 @@
 ---
-title: The admin site - Gossamer Wings
+title: The admin site
 description: The Gossamer Wings admin site - tables read from migrations, lists with search and filters, forms, references, delete previews, actions, checks, per-row permissions, file columns, history and languages.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: How-to guides - Gossamer Wings
+title: How-to guides
 description: Short recipes for common Gossamer Wings tasks.
 ---
 

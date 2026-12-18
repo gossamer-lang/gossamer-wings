@@ -1,5 +1,5 @@
 ---
-title: Settings - Gossamer Wings
+title: Settings
 description: Every Gossamer Wings setting - its key, default, environment variable and meaning.
 ---
 

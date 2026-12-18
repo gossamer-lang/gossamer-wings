@@ -1,5 +1,5 @@
 ---
-title: "Tutorial 7: Shaping the admin - Gossamer Wings"
+title: "Tutorial 7: Shaping the admin"
 description: Tell the Gossamer Wings admin which columns to list, search and filter, add the app's checks of a row, an action that publishes posts, and per-row permissions.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: "wings::db - Gossamer Wings"
+title: "wings::db"
 description: "Reference for wings::db: the database driver, connections and migrations."
 ---
 

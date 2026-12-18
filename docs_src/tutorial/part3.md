@@ -1,5 +1,5 @@
 ---
-title: "Tutorial 3: Views and templates - Gossamer Wings"
+title: "Tutorial 3: Views and templates"
 description: Read rows into structs, list published posts a page at a time, show one post by its id, and write the templates that render them.
 ---
 

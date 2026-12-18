@@ -1,5 +1,5 @@
 ---
-title: Pagination - Gossamer Wings
+title: Pagination
 description: Show a long list a page at a time in Gossamer Wings, counted and read from the database or cut from a list, with links to the other pages.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: "Tutorial 1: Projects and pages - Gossamer Wings"
+title: "Tutorial 1: Projects and pages"
 description: Create a Gossamer Wings project, run the development server, add an app, and link two pages by route name.
 ---
 

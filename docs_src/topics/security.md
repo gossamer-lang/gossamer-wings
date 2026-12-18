@@ -1,5 +1,5 @@
 ---
-title: Security - Gossamer Wings
+title: Security
 description: What Gossamer Wings does to keep a site safe - escaping, bound queries, CSRF checks, signed cookies, password hashing, throttling, security headers, rate limits and checked uploads - and what is left to you.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: "wings - Gossamer Wings"
+title: "wings"
 description: "Reference for the wings module: apps, commands, the site and its server."
 ---
 

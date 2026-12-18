@@ -1,5 +1,5 @@
 ---
-title: Deployment - Gossamer Wings
+title: Deployment
 description: Build a Gossamer Wings site for a server, configure it from the environment, run migrations, and run it on one server or several, with a checklist for going live.
 ---
 

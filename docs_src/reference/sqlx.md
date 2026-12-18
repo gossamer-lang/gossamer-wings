@@ -1,5 +1,5 @@
 ---
-title: Query builder and migrations - Gossamer Wings
+title: Query builder and migrations
 description: Reference for sqlx, the query builder and migrations Gossamer Wings uses - connections, queries, decoding, transactions, column types, steps and references.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: Agents - Gossamer Wings
+title: Agents
 description: Gossamer Wings sets up new projects for coding agents. Agents can check, render, request and migrate the project through MCP, and your views can become MCP tools.
 ---
 

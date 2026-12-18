@@ -1,5 +1,5 @@
 ---
-title: "wings::policy - Gossamer Wings"
+title: "wings::policy"
 description: "Reference for wings::policy: what a route requires."
 ---
 

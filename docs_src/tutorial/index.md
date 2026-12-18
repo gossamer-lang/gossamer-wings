@@ -1,5 +1,5 @@
 ---
-title: Tutorial - Gossamer Wings
+title: Tutorial
 description: Build a blog with Gossamer Wings in eight parts - pages, data, the admin, views, templates, forms, tests, static files and shipping.
 ---
 

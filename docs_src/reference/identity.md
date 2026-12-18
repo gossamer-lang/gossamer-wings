@@ -1,5 +1,5 @@
 ---
-title: "wings::identity - Gossamer Wings"
+title: "wings::identity"
 description: "Reference for wings::identity: signing in with OpenID Connect and OAuth 2.0 providers, linked accounts, and the jwt backend."
 ---
 
