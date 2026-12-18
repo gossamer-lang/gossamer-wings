@@ -28,6 +28,7 @@ Per-route options. Each part is off unless set, and a route that sets none has n
 | `session: Option<bool> = None` | The route has a session, which its view reads and writes through `Ctx`. |
 | `csrf: Option<bool> = None` | A request with an unsafe method (`POST`, `PUT`, `DELETE`, ...) must send the CSRF token from the site's cookie, in the `[csrf] field` form field or the `[csrf] header` header, and come from the site's origin; otherwise the response is a 403. Templates get the token as `.csrf_token`. |
 | `login: Option<Login> = None` | The route needs a signed-in user (and so a session); other visitors are redirected to `[auth] login_url`. |
+| `bearer: Option<bool> = None` | The route accepts `Authorization: Bearer` tokens, checked by the backends in `[auth] backends`. A request with a token gets no session and no CSRF check, since it carries no cookie the browser adds; a token no backend accepts is a 401. With `login` and no `session`, the route takes tokens only, and a request without one is a 401 too. |
 
 ### `Login`
 
@@ -55,13 +56,14 @@ What a route's policy does on each request, computed once when the routes are bu
 | `session: bool = false` | Whether the route has a session. |
 | `csrf: bool = false` | Whether unsafe requests must send the CSRF token. |
 | `login: Option<Login> = None` | What the route requires of the user, if anything. |
+| `bearer: bool = false` | Whether the route accepts bearer tokens. |
 
 | Method | Does |
 |---|---|
 | `check(&self, r: http::Request) -> Option<Result<http::Response, HttpError>>` | The response to a request the policy refuses before its view runs: the rate limiter's 429, or a 413 for a body over the limit. |
 | `finish(&self, response: http::Response) -> http::Response` | `response` with the policy's headers added. |
 | `preflight(&self) -> Option<http::Response>` | The CORS preflight response, when the policy sets `cors`. |
-| `stateful(&self) -> bool` | Whether the request needs state prepared before the view: a session, a CSRF check, or a user. |
+| `stateful(&self) -> bool` | Whether the request needs state prepared before the view: a session, a CSRF check, a user, or a bearer token. |
 
 ## Functions
 
@@ -72,6 +74,14 @@ pub fn login_required(permission: String = "", staff: bool = false) -> Policy
 ```
 
 A policy that requires a signed-in user, and `permission` if given.
+
+### `bearer_required`
+
+```gossamer
+pub fn bearer_required(permission: String = "", staff: bool = false) -> Policy
+```
+
+A policy for an API route: it requires a bearer token (an API key, or a JWT with the `jwt` backend) whose user has `permission` if given.
 
 ### `merged`
 

@@ -29,8 +29,9 @@ choices it makes. The [reference](../reference/index.md) lists every name.
 
 ## Users and Security
 
-- [Users and permissions](auth.md): sign-in, groups, permissions, two-factor
-  codes, password resets.
+- [Users and permissions](auth.md): sign-in, groups, permissions,
+  authenticator apps, signing in with Google or GitHub, bearer tokens and
+  JWTs, backends, password resets.
 - [Sessions](sessions.md): data kept between requests.
 - [Security](security.md): CSRF, headers, rate limits, secrets and what
   Wings checks for you.

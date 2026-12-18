@@ -1,0 +1,198 @@
+// Sign-in codes from an authenticator app (TOTP), and the recovery codes
+// that stand in for a lost phone.
+//
+// A user sets the app up at `accounts/settings/two-factor/app/`: the page
+// shows a QR code, and a code from the app confirms it. The secret is stored
+// encrypted with a key derived from `[secret] key`, so a copy of the
+// database alone cannot make codes; changing `[secret] key` therefore turns
+// every app off, and users sign in with a recovery code and set it up again.
+use {
+    std::{errors, http, time}
+    std::crypto::{aead, rand}
+    std::encoding::hex
+    sqlx
+    sqlx::query
+    sqlx::query::Op
+    web::{form, qr, totp}
+    crate::{auth, db}
+    crate::views::{Ctx, HttpError, Site, render, render_html, site_url}
+}
+
+/// How many recovery codes a user gets; each works once.
+pub const RECOVERY_CODES: i64 = 10
+
+// The session key for a secret shown on the setup page but not yet
+// confirmed with a code.
+const PENDING_KEY: String = "_auth_totp_pending"
+
+struct Enrolment {
+    id: i64 = 0
+    secret: String = ""
+    last_step: i64 = 0
+}
+
+/// Whether user `user_id` has an authenticator app set up.
+pub fn enrolled(conn: &mut db::Db, user_id: i64) -> Result<bool, errors::Error> {
+    Ok(sqlx::count(conn, query::count("auth_totp").where_eq("user_id", user_id))? > 0)
+}
+
+/// Sets up the authenticator app with `secret` for user `user_id`, in place
+/// of emailed codes and of any app set up before, and returns new recovery
+/// codes, which replace the old ones. `step` is the time step of the code
+/// that confirmed the app, which cannot then sign in.
+pub fn enroll(site: Frozen<Site>, conn: &mut db::Db, user_id: i64, secret: String, step: i64) -> Result<Vec<String>, errors::Error> {
+    remove(conn, user_id)?
+    sqlx::insert(conn, query::insert("auth_totp")
+        .set("user_id", user_id).set("secret", seal(site, user_id, secret)?).set("last_step", step).set("created", time::now()))?
+    auth::set_two_factor(conn, user_id, false)?
+    new_recovery_codes(site, conn, user_id)
+}
+
+/// Turns off user `user_id`'s authenticator app and deletes their recovery
+/// codes.
+pub fn remove(conn: &mut db::Db, user_id: i64) -> Result<(), errors::Error> {
+    sqlx::exec(conn, query::delete("auth_totp").where_eq("user_id", user_id))?
+    sqlx::exec(conn, query::delete("auth_tokens").where_eq("user_id", user_id).where_eq("kind", "recovery"))?
+    Ok(())
+}
+
+/// Replaces user `user_id`'s recovery codes with `RECOVERY_CODES` new ones,
+/// and returns them; only their digests are stored.
+pub fn new_recovery_codes(site: Frozen<Site>, conn: &mut db::Db, user_id: i64) -> Result<Vec<String>, errors::Error> {
+    sqlx::exec(conn, query::delete("auth_tokens").where_eq("user_id", user_id).where_eq("kind", "recovery"))?
+    let mut codes: Vec<String> = #[]
+    for _ in 0..RECOVERY_CODES {
+        let text = hex::encode(rand::bytes(5)?)
+        let code = f"{text.substring(0, 5)}-{text.substring(5, 10)}"
+        sqlx::insert(conn, query::insert("auth_tokens")
+            .set("digest", auth::token_digest(site, "recovery", normalize(code))).set("kind", "recovery").set("user_id", user_id)
+            .set("code", "").set("expires", 0).set("attempts", 0))?
+        codes.push(code)
+    }
+    Ok(codes)
+}
+
+/// Whether `code` is user `user_id`'s current app code or one of their
+/// recovery codes. An app code is accepted once: a later code must come
+/// from a later time step. A recovery code is used up.
+pub fn check(site: Frozen<Site>, conn: &mut db::Db, user_id: i64, code: String) -> Result<bool, errors::Error> {
+    let Some(e) = sqlx::optional::<Enrolment>(conn, query::select("auth_totp").where_eq("user_id", user_id))? else {
+        return Ok(false)
+    }
+    let typed = code.trim()
+    if typed.contains("-") || typed.byte_len() == 10 {
+        let digest = auth::token_digest(site, "recovery", normalize(typed))
+        let used = sqlx::exec(conn, query::delete("auth_tokens").where_eq("digest", digest).where_eq("kind", "recovery").where_eq("user_id", user_id))?
+        return Ok(used > 0)
+    }
+    let secret = open(site, user_id, e.secret)?
+    let Some(step) = totp::verify(secret, typed, time::now() / 1000) else {
+        return Ok(false)
+    }
+    // Only a step later than the last one moves `last_step`, so of two
+    // requests with the same code, one updates the row and the other none.
+    let moved = sqlx::exec(conn, query::update("auth_totp").set("last_step", step).where_eq("id", e.id).filter("last_step", Op::Lt, step))?
+    Ok(moved > 0)
+}
+
+// A recovery code as typed, without its dash, spaces, or case.
+fn normalize(code: String) -> String {
+    code.replace("-", "").replace(" ", "").to_lowercase()
+}
+
+// The secret encrypted for the database: a random nonce and the
+// ChaCha20-Poly1305 ciphertext, in hex, bound to the user it belongs to.
+fn seal(site: Frozen<Site>, user_id: i64, secret: String) -> Result<String, errors::Error> {
+    let nonce = rand::bytes(12)?
+    let sealed = aead::chacha20_poly1305_seal(site.keys.totp, nonce, secret.bytes(), f"totp:{user_id}".bytes())?
+    Ok(hex::encode(nonce) + hex::encode(sealed))
+}
+
+fn open(site: Frozen<Site>, user_id: i64, stored: String) -> Result<String, errors::Error> {
+    let bytes = hex::decode(stored)?
+    if bytes.len() < 12 {
+        return Err(errors::new("two_factor: the stored secret is too short"))
+    }
+    let plain = aead::chacha20_poly1305_open(site.keys.totp, bytes[0..12], bytes[12..bytes.len()], f"totp:{user_id}".bytes())
+        .map_err(|e| errors::wrap(e, "two_factor: the stored secret does not open with this [secret] key"))?
+    String::from_utf8(plain)
+}
+
+struct ConfirmForm {
+    code: String = ""
+}
+
+// The setup page's data; the template also gets `qr_svg`, the QR code to
+// scan, as inline SVG.
+struct AppPage {
+    /// The secret, for apps that take it typed in.
+    secret: String
+    error: String
+    enrolled: bool
+}
+
+struct CodesPage {
+    codes: Vec<String>
+    settings_url: String
+}
+
+/// The setup page: a new secret as a QR code; a code from the app confirms
+/// it, and the page then shows the recovery codes once.
+pub fn app_setup_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let Some(user) = ctx.user() else {
+        return Err(HttpError::forbidden())
+    }
+    let site = ctx.site
+    let mut conn = ctx.db()?
+    let already = enrolled(&mut conn, user.id)?
+    let pending = ctx.session(PENDING_KEY).unwrap_or("")
+    let secret = if pending != "" { pending } else { totp::new_secret()? }
+    if pending == "" {
+        ctx.set_session(PENDING_KEY, secret)?
+    }
+    let issuer = if site.settings.auth.totp_issuer != "" { site.settings.auth.totp_issuer } else { host_of(site_url(ctx, r)) }
+    let account = if user.email != "" { user.email } else { user.username }
+    let page = |error: String| -> Result<http::Response, HttpError> {
+        let svg = qr::svg(totp::uri(secret, issuer, account))?
+        render_html::<AppPage>(ctx, "auth/two_factor_app.html", AppPage { secret, error, enrolled: already }, #[("qr_svg", svg)])
+    }
+    if r.method != "POST" {
+        return page("")
+    }
+    let code = form::bind::<ConfirmForm>(r).value.unwrap_or(ConfirmForm {}).code
+    let Some(step) = totp::verify(secret, code, time::now() / 1000) else {
+        return page("That code is not right; check the time on your phone.").map(|p| with_status(p, 400))
+    }
+    let codes = enroll(site, &mut conn, user.id, secret, step)?
+    ctx.remove_session(PENDING_KEY)?
+    render::<CodesPage>(ctx, "auth/recovery_codes.html", CodesPage { codes, settings_url: ctx.reverse("auth-two-factor-settings")? })
+}
+
+fn with_status(page: http::Response, code: i64) -> http::Response {
+    let mut out = page
+    out.status = code
+    out
+}
+
+// The host of `url` (`https://example.com:8443` becomes `example.com:8443`).
+fn host_of(url: String) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url)
+    rest.split("/").first().unwrap_or(rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{host_of, normalize}
+
+    #[test]
+    fn a_recovery_code_matches_however_it_is_typed() {
+        assert_eq(normalize("AB12C-3d4e5"), "ab12c3d4e5")
+        assert_eq(normalize(" ab12c 3d4e5 "), "ab12c3d4e5")
+    }
+
+    #[test]
+    fn the_issuer_defaults_to_the_sites_host() {
+        assert_eq(host_of("https://example.com"), "example.com")
+        assert_eq(host_of("http://testserver:8000/x"), "testserver:8000")
+    }
+}

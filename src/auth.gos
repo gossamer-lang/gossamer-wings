@@ -8,6 +8,10 @@
 // permission with `login_required(permission: "blog.publish")`. A user has a
 // permission granted to them or to one of their groups; a superuser has every
 // permission.
+//
+// Backends recognise users: `password` checks the sign-in form, `api_key`
+// and `jwt` check `Authorization: Bearer` tokens, and an app can add its own
+// (`App.backends`). `[auth] backends` turns them on, in the order tried.
 use {
     std::{errors, fs, http, time}
     std::crypto::{hmac, password, rand, sha256}
@@ -17,7 +21,7 @@ use {
     sqlx::query
     sqlx::query::Op
     web::{base64url, form, mail, proxy, throttle, validate}
-    crate::{App, db, sessions, views}
+    crate::{App, db, identity, sessions, two_factor, views}
     crate::policy::{Policy, login_required}
     crate::urls::path
     crate::views::{Ctx, HttpError, Site, User, is_local_path, redirect, render}
@@ -32,7 +36,8 @@ const CHALLENGE_KEY: String = "_auth_challenge"
 // The session key for where to go after the emailed code is entered.
 const NEXT_KEY: String = "_auth_next"
 
-/// How long an emailed sign-in code stays valid.
+/// How long an emailed sign-in code, or a sign-in waiting for an app code,
+/// stays valid.
 pub const CODE_TTL_MS: i64 = 5 * 60 * 1000
 /// How many wrong codes are allowed before a sign-in challenge ends.
 pub const CODE_ATTEMPTS: i64 = 3
@@ -52,6 +57,9 @@ const TWO_FACTOR_PAGE: String = comptime { fs::read_to_string("templates/auth/tw
 const RESET_PAGE: String = comptime { fs::read_to_string("templates/auth/reset.html").unwrap() }
 const RESET_CONFIRM_PAGE: String = comptime { fs::read_to_string("templates/auth/reset_confirm.html").unwrap() }
 const TWO_FACTOR_SETTINGS_PAGE: String = comptime { fs::read_to_string("templates/auth/two_factor_settings.html").unwrap() }
+const TWO_FACTOR_APP_PAGE: String = comptime { fs::read_to_string("templates/auth/two_factor_app.html").unwrap() }
+const RECOVERY_CODES_PAGE: String = comptime { fs::read_to_string("templates/auth/recovery_codes.html").unwrap() }
+const OIDC_ERROR_PAGE: String = comptime { fs::read_to_string("templates/auth/oidc_error.html").unwrap() }
 
 /// The app: its tables, its pages under `accounts/`, and default templates for
 /// those pages, which a project can replace with templates of the same names.
@@ -67,7 +75,11 @@ pub fn app() -> App {
             path("accounts/password/reset/", reset_view, name: "auth-reset", policy: auth_page)
             path("accounts/password/reset/{token}/", reset_confirm_view, name: "auth-reset-confirm", policy: auth_page)
             path("accounts/settings/two-factor/", two_factor_settings_view, name: "auth-two-factor-settings", policy: login_required())
+            path("accounts/settings/two-factor/app/", two_factor::app_setup_view, name: "auth-two-factor-app", policy: login_required())
+            path("accounts/oidc/{provider}/login/", identity::login_view, name: "auth-oidc-login", policy: auth_page)
+            path("accounts/oidc/{provider}/callback/", identity::callback_view, name: "auth-oidc-callback", policy: Policy { session: Some(true) })
         ]
+        backends: #[password_backend(), api_key_backend(), identity::jwt_backend()]
         default_templates: #[
             ("auth/base.html", BASE_PAGE)
             ("auth/login.html", LOGIN_PAGE)
@@ -75,6 +87,9 @@ pub fn app() -> App {
             ("auth/reset.html", RESET_PAGE)
             ("auth/reset_confirm.html", RESET_CONFIRM_PAGE)
             ("auth/two_factor_settings.html", TWO_FACTOR_SETTINGS_PAGE)
+            ("auth/two_factor_app.html", TWO_FACTOR_APP_PAGE)
+            ("auth/recovery_codes.html", RECOVERY_CODES_PAGE)
+            ("auth/oidc_error.html", OIDC_ERROR_PAGE)
         ]
     }
 }
@@ -116,6 +131,25 @@ pub fn migrations() -> Vec<Migration> {
                 column("digest", Type::Text), column("created", Type::Int), column("last_used", Type::Int)
             ])
             Step::Unique("auth_api_keys", #["digest"])
+        ]
+    }, Migration {
+        id: "auth.0002_identities_totp"
+        steps: #[
+            // An account at another site (an OpenID Connect issuer, or a
+            // provider's name for plain OAuth 2.0) that signs in as a user.
+            Step::CreateTable("auth_identities", #[
+                column("id", Type::Id), column("user_id", Type::Int).required().references("auth_users", on_delete: OnDelete::Cascade)
+                column("issuer", Type::Text).required(), column("subject", Type::Text).required(), column("created", Type::Int)
+            ])
+            Step::Unique("auth_identities", #["issuer", "subject"])
+            Step::CreateIndex("auth_identities", "user_id")
+            // A user's authenticator app: the secret, encrypted with a key
+            // derived from `[secret] key`, and the last time step used.
+            Step::CreateTable("auth_totp", #[
+                column("id", Type::Id), column("user_id", Type::Int).required().references("auth_users", on_delete: OnDelete::Cascade)
+                column("secret", Type::Text).required(), column("last_step", Type::Int), column("created", Type::Int)
+            ])
+            Step::Unique("auth_totp", #["user_id"])
         ]
     }]
 }
@@ -159,6 +193,75 @@ struct Id {
     id: i64 = 0
 }
 
+/// A way of recognising users. An app lists the backends it offers in
+/// `App.backends`, and `[auth] backends` turns them on, in the order they are
+/// tried. A backend fills either hook, or both.
+pub struct Backend {
+    /// The name `[auth] backends` uses.
+    pub name: String
+    /// The account a name and password from the sign-in form belong to;
+    /// `None` if this backend does not know them, so the next is tried.
+    pub sign_in: Option<Fn(Frozen<Site>, String, String) -> Result<Option<Account>, errors::Error>> = None
+    /// Who an `Authorization: Bearer` token belongs to; `None` if this
+    /// backend does not know the token, so the next is tried.
+    pub bearer: Option<Fn(Frozen<Site>, String) -> Result<Option<Bearer>, errors::Error>> = None
+}
+
+/// The user a bearer token belongs to.
+#[derive(Debug, PartialEq)]
+pub struct Bearer {
+    pub user: User
+    /// The token's identity for rate limits (`api-key:12`), so each key or
+    /// subject has its own budget.
+    pub credential: String
+}
+
+/// The `password` backend: a username or email and the password stored for
+/// it.
+pub fn password_backend() -> Backend {
+    Backend {
+        name: "password"
+        sign_in: Some(|site: Frozen<Site>, login: String, plain: String| -> Result<Option<Account>, errors::Error> {
+            let Some(pool) = site.pool else {
+                return Ok(None)
+            }
+            let mut conn = pool.acquire()?
+            authenticate(&mut conn, login, plain)
+        })
+    }
+}
+
+/// The `api_key` backend: the keys `create_api_key` issues (`wk_...`).
+pub fn api_key_backend() -> Backend {
+    Backend {
+        name: "api_key"
+        bearer: Some(|site: Frozen<Site>, token: String| -> Result<Option<Bearer>, errors::Error> {
+            Ok(user_for_key(site, token)?.map(|(id, user)| Bearer { user, credential: f"api-key:{id}" }))
+        })
+    }
+}
+
+/// The account `login` and `plain` sign in as, through the site's backends
+/// in order.
+pub fn sign_in_with_backends(site: Frozen<Site>, login: String, plain: String) -> Result<Option<Account>, errors::Error> {
+    for b in site.backends {
+        if let Some(check) = b.sign_in && let Some(a) = check(site, login, plain)? {
+            return Ok(Some(a))
+        }
+    }
+    Ok(None)
+}
+
+/// The user `token` belongs to, through the site's backends in order.
+pub fn bearer_user(site: Frozen<Site>, token: String) -> Result<Option<Bearer>, errors::Error> {
+    for b in site.backends {
+        if let Some(check) = b.bearer && let Some(found) = check(site, token)? {
+            return Ok(Some(found))
+        }
+    }
+    Ok(None)
+}
+
 // `response` with status `code`.
 fn status(response: http::Response, code: i64) -> http::Response {
     let mut out = response
@@ -167,13 +270,14 @@ fn status(response: http::Response, code: i64) -> http::Response {
 }
 
 /// Creates an active user and returns its id. A username that is already
-/// taken is an error.
+/// taken is an error. An empty `plain` makes an account no password signs
+/// in to, as for someone who signs in through another site.
 pub fn create_user(conn: &mut db::Db, username: String, email: String, plain: String, is_staff: bool = false, is_superuser: bool = false) -> Result<i64, errors::Error> {
     let name = username.trim()
     if name == "" || name.contains(" ") {
         return Err(errors::new("auth: a username is one word"))
     }
-    let hash = password::hash(plain)?
+    let hash = if plain == "" { "" } else { password::hash(plain)? }
     let q = query::insert("auth_users")
         .set("username", name).set("email", email.trim().to_lowercase()).set("password", hash)
         .set("is_active", true).set("is_staff", is_staff || is_superuser).set("is_superuser", is_superuser)
@@ -217,8 +321,8 @@ pub fn user_by_id(conn: &mut db::Db, id: i64) -> Result<Option<Account>, errors:
 /// The active user for `login`, if `plain` is their password.
 pub fn authenticate(conn: &mut db::Db, login: String, plain: String) -> Result<Option<Account>, errors::Error> {
     match find_user(conn, login)? {
-        Some(a) => Ok(if a.is_active && password::verify(plain, a.password)? { Some(a) } else { None })
-        None => {
+        Some(a) if a.password != "" => Ok(if a.is_active && password::verify(plain, a.password)? { Some(a) } else { None })
+        _ => {
             let _ = password::verify(plain, NO_USER)
             Ok(None)
         }
@@ -389,13 +493,16 @@ struct LoginPage {
     next: String
     error: String
     reset_url: String
+    /// The other sites a visitor can sign in with (`[oidc]`).
+    providers: Vec<identity::ProviderLink>
 }
 
 fn login_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
     let reset_url = ctx.reverse("auth-reset").unwrap_or("")
     if r.method != "POST" {
         let next = r.query_pairs.iter().find(|(k, _)| k == "next").map(|(_, v)| v).unwrap_or("")
-        return render::<LoginPage>(ctx, "auth/login.html", LoginPage { form: form::Form::<LoginForm> {}.view(), next, error: "", reset_url })
+        let providers = identity::provider_links(ctx, next)?
+        return render::<LoginPage>(ctx, "auth/login.html", LoginPage { form: form::Form::<LoginForm> {}.view(), next, error: "", reset_url, providers })
     }
     let f = form::bind::<LoginForm>(r)
     let input = f.value.unwrap_or(LoginForm {})
@@ -404,21 +511,29 @@ fn login_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
     let rules = login_rules(ip, name)
     let limits = limiter(ctx)?
     let now = time::now()
+    let providers = identity::provider_links(ctx, input.next)?
     let page = |code: i64, error: String| {
-        render::<LoginPage>(ctx, "auth/login.html", LoginPage { form: f.view(["password"]), next: input.next, error, reset_url }).map(|p| status(p, code))
+        render::<LoginPage>(ctx, "auth/login.html", LoginPage { form: f.view(["password"]), next: input.next, error, reset_url, providers }).map(|p| status(p, code))
     }
     if limits.blocked(rules, now)? {
         return page(429, "Too many failed attempts; try again in a few minutes.")
     }
-    let mut conn = ctx.db()?
-    let Some(account) = authenticate(&mut conn, input.login, input.password)? else {
+    let Some(account) = sign_in_with_backends(ctx.site, input.login, input.password)?.filter(|a| a.is_active) else {
         limits.record(rules, now)?
         return page(400, "That username and password do not match.")
     }
     limits.clear(f"login:{ip}:{name}")?
-    let next = safe_next(ctx, input.next)
-    if account.two_factor && account.email != "" {
-        let challenge = start_challenge(ctx, &mut conn, account)?
+    finish_sign_in(ctx, account, safe_next(ctx, input.next))
+}
+
+/// Signs `account` in after its first factor (a password, or another site)
+/// and redirects to `next`, or first to the page asking for the second
+/// factor the account uses: its authenticator app, or a code emailed to it.
+pub fn finish_sign_in(ctx: Ctx, account: Account, next: String) -> Result<http::Response, HttpError> {
+    let mut conn = ctx.db()?
+    let app = two_factor::enrolled(&mut conn, account.id)?
+    if app || (account.two_factor && account.email != "") {
+        let challenge = start_challenge(ctx, &mut conn, account, app)?
         ctx.renew_session()?
         ctx.set_session(CHALLENGE_KEY, challenge)?
         ctx.set_session(NEXT_KEY, next)?
@@ -435,9 +550,9 @@ fn logout_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> 
     redirect(ctx.site.settings.auth.redirect_url)
 }
 
-// A new token of `kind`: its text, and its digest keyed with the site's key.
-// The table stores only the digest, so a leaked table has no usable tokens.
-fn token_digest(site: Frozen<Site>, kind: String, token: String) -> String {
+/// The digest of a token of `kind`, keyed with the site's key. Tables store
+/// only digests, so a leaked table has no usable tokens.
+pub fn token_digest(site: Frozen<Site>, kind: String, token: String) -> String {
     hex::encode(hmac::sha256_mac(site.keys.tokens, f"{kind}:{token}".bytes()))
 }
 
@@ -456,20 +571,24 @@ fn six_digits() -> Result<String, errors::Error> {
     }
 }
 
-// Starts a sign-in challenge for `a`: emails the code and returns the
-// challenge id for the session to store.
-fn start_challenge(ctx: Ctx, conn: &mut db::Db, a: Account) -> Result<String, errors::Error> {
+// Starts a sign-in challenge for `a` and returns the challenge id for the
+// session to store. With `app`, the code comes from the user's
+// authenticator app; otherwise it is emailed, and its digest stored.
+fn start_challenge(ctx: Ctx, conn: &mut db::Db, a: Account, app: bool) -> Result<String, errors::Error> {
     let site = ctx.site
     let challenge = new_token()?
-    let code = six_digits()?
+    let code = if app { "" } else { six_digits()? }
+    let stored = if app { "" } else { token_digest(site, "code", f"{challenge}:{code}") }
     sqlx::insert(conn, query::insert("auth_tokens")
-        .set("digest", token_digest(site, "challenge", challenge)).set("kind", "challenge").set("user_id", a.id)
-        .set("code", token_digest(site, "code", f"{challenge}:{code}")).set("expires", time::now() + CODE_TTL_MS).set("attempts", 0))?
-    crate::mail::send(ctx, mail::Message {
-        to: #[a.email]
-        subject: "Your sign-in code"
-        text: f"Your sign-in code is {code}. It works once, for five minutes.\n\nIf you did not try to sign in, change your password.\n"
-    })?
+        .set("digest", token_digest(site, "challenge", challenge)).set("kind", if app { "challenge-app" } else { "challenge" }).set("user_id", a.id)
+        .set("code", stored).set("expires", time::now() + CODE_TTL_MS).set("attempts", 0))?
+    if !app {
+        crate::mail::send(ctx, mail::Message {
+            to: #[a.email]
+            subject: "Your sign-in code"
+            text: f"Your sign-in code is {code}. It works once, for five minutes.\n\nIf you did not try to sign in, change your password.\n"
+        })?
+    }
     Ok(challenge)
 }
 
@@ -479,28 +598,51 @@ struct CodeForm {
 
 struct CodePage {
     error: String
+    /// Whether the code comes from an authenticator app (or is a recovery
+    /// code), rather than an email.
+    app: bool
+}
+
+struct Challenge {
+    id: i64 = 0
+    user_id: i64 = 0
+    kind: String = ""
+    code: String = ""
+    expires: i64 = 0
+    attempts: i64 = 0
 }
 
 fn challenge_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
     let Some(challenge) = ctx.session(CHALLENGE_KEY) else {
         return redirect(ctx.reverse("auth-login")?)
     }
-    if r.method != "POST" {
-        return render::<CodePage>(ctx, "auth/two_factor.html", CodePage { error: "" })
-    }
     let site = ctx.site
-    let code = form::bind::<CodeForm>(r).value.unwrap_or(CodeForm {}).code.trim()
     let mut conn = ctx.db()?
     let digest = token_digest(site, "challenge", challenge)
-    let found = sqlx::optional::<Token>(&mut conn, query::select("auth_tokens").where_eq("digest", digest).where_eq("kind", "challenge"))?
-    let Some(t) = found.filter(|t| t.expires > time::now() && t.attempts < CODE_ATTEMPTS) else {
+    let found = sqlx::optional::<Challenge>(&mut conn, query::select("auth_tokens").where_eq("digest", digest))?
+    let Some(t) = found.filter(|t| (t.kind == "challenge" || t.kind == "challenge-app") && t.expires > time::now() && t.attempts < CODE_ATTEMPTS) else {
         let _ = sqlx::exec(&mut conn, query::delete("auth_tokens").where_eq("digest", digest))
         ctx.remove_session(CHALLENGE_KEY)?
         return redirect(ctx.reverse("auth-login")?)
     }
-    if token_digest(site, "code", f"{challenge}:{code}") != t.code {
+    let app = t.kind == "challenge-app"
+    if r.method != "POST" {
+        return render::<CodePage>(ctx, "auth/two_factor.html", CodePage { error: "", app })
+    }
+    // Wrong codes count per user as well as per challenge, so signing in
+    // again for a fresh challenge does not give more guesses.
+    let limits = limiter(ctx)?
+    let now = time::now()
+    let rules = #[throttle::Rule { key: f"code-user:{t.user_id}", max: 10 }]
+    if limits.blocked(rules, now)? {
+        return render::<CodePage>(ctx, "auth/two_factor.html", CodePage { error: "Too many wrong codes; try again in a few minutes.", app }).map(|p| status(p, 429))
+    }
+    let code = form::bind::<CodeForm>(r).value.unwrap_or(CodeForm {}).code.trim()
+    let right = if app { two_factor::check(site, &mut conn, t.user_id, code)? } else { token_digest(site, "code", f"{challenge}:{code}") == t.code }
+    if !right {
         sqlx::exec(&mut conn, query::update("auth_tokens").set("attempts", t.attempts + 1).where_eq("id", t.id))?
-        return render::<CodePage>(ctx, "auth/two_factor.html", CodePage { error: "That code is not right." }).map(|p| status(p, 400))
+        limits.record(rules, now)?
+        return render::<CodePage>(ctx, "auth/two_factor.html", CodePage { error: "That code is not right.", app }).map(|p| status(p, 400))
     }
     sqlx::exec(&mut conn, query::delete("auth_tokens").where_eq("id", t.id))?
     let Some(account) = user_by_id(&mut conn, t.user_id)?.filter(|a| a.is_active) else {
@@ -604,12 +746,15 @@ fn reset_confirm_view(r: http::Request, ctx: Ctx) -> Result<http::Response, Http
 }
 
 struct TwoFactorForm {
-    enabled: bool = false
+    /// `off`, `email`, or `app`.
+    method: String = ""
 }
 
 struct TwoFactorPage {
-    enabled: bool
+    /// The method in use: `off`, `email`, or `app`.
+    method: String
     error: String
+    app_url: String
 }
 
 fn two_factor_settings_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
@@ -620,14 +765,27 @@ fn two_factor_settings_view(r: http::Request, ctx: Ctx) -> Result<http::Response
     let Some(a) = user_by_id(&mut conn, user.id)? else {
         return Err(HttpError::forbidden())
     }
+    let app_url = ctx.reverse("auth-two-factor-app")?
+    let current = if two_factor::enrolled(&mut conn, a.id)? { "app" } else if a.two_factor { "email" } else { "off" }
     if r.method != "POST" {
-        return render::<TwoFactorPage>(ctx, "auth/two_factor_settings.html", TwoFactorPage { enabled: a.two_factor, error: "" })
+        return render::<TwoFactorPage>(ctx, "auth/two_factor_settings.html", TwoFactorPage { method: current, error: "", app_url })
     }
-    let on = form::bind::<TwoFactorForm>(r).value.unwrap_or(TwoFactorForm {}).enabled
-    if on && a.email == "" {
-        return render::<TwoFactorPage>(ctx, "auth/two_factor_settings.html", TwoFactorPage { enabled: false, error: "Add an email address to your account first." }).map(|p| status(p, 400))
+    let method = form::bind::<TwoFactorForm>(r).value.unwrap_or(TwoFactorForm {}).method
+    match method {
+        "off" => {
+            two_factor::remove(&mut conn, a.id)?
+            set_two_factor(&mut conn, a.id, false)?
+        }
+        "email" => {
+            if a.email == "" {
+                return render::<TwoFactorPage>(ctx, "auth/two_factor_settings.html", TwoFactorPage { method: current, error: "Add an email address to your account first.", app_url }).map(|p| status(p, 400))
+            }
+            two_factor::remove(&mut conn, a.id)?
+            set_two_factor(&mut conn, a.id, true)?
+        }
+        "app" => return redirect(app_url)
+        _ => return Err(HttpError::bad_request("method is off, email, or app"))
     }
-    set_two_factor(&mut conn, a.id, on)?
     redirect(ctx.reverse("auth-two-factor-settings")?)
 }
 

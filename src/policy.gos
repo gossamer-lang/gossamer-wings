@@ -30,6 +30,12 @@ pub struct Policy {
     /// The route needs a signed-in user (and so a session); other visitors
     /// are redirected to `[auth] login_url`.
     pub login: Option<Login> = None
+    /// The route accepts `Authorization: Bearer` tokens, checked by the
+    /// backends in `[auth] backends`. A request with a token gets no session
+    /// and no CSRF check, since it carries no cookie the browser adds; a
+    /// token no backend accepts is a 401. With `login` and no `session`, the
+    /// route takes tokens only, and a request without one is a 401 too.
+    pub bearer: Option<bool> = None
 }
 
 /// What a route requires of the user.
@@ -46,6 +52,12 @@ pub fn login_required(permission: String = "", staff: bool = false) -> Policy {
     Policy { login: Some(Login { permission, staff }), csrf: Some(true) }
 }
 
+/// A policy for an API route: it requires a bearer token (an API key, or a
+/// JWT with the `jwt` backend) whose user has `permission` if given.
+pub fn bearer_required(permission: String = "", staff: bool = false) -> Policy {
+    Policy { login: Some(Login { permission, staff }), bearer: Some(true) }
+}
+
 /// `route`'s policy, with each part it leaves unset taken from `group`.
 pub fn merged(route: Policy, group: Policy) -> Policy {
     Policy {
@@ -58,6 +70,7 @@ pub fn merged(route: Policy, group: Policy) -> Policy {
         session: route.session.or(group.session)
         csrf: route.csrf.or(group.csrf)
         login: route.login.or(group.login)
+        bearer: route.bearer.or(group.bearer)
     }
 }
 
@@ -78,6 +91,8 @@ pub struct RoutePlan {
     pub csrf: bool = false
     /// What the route requires of the user, if anything.
     pub login: Option<Login> = None
+    /// Whether the route accepts bearer tokens.
+    pub bearer: bool = false
 }
 
 impl RoutePlan {
@@ -111,9 +126,9 @@ impl RoutePlan {
     }
 
     /// Whether the request needs state prepared before the view: a session,
-    /// a CSRF check, or a user.
+    /// a CSRF check, a user, or a bearer token.
     pub fn stateful(&self) -> bool {
-        self.session || self.csrf || self.login.is_some()
+        self.session || self.csrf || self.login.is_some() || self.bearer
     }
 }
 
@@ -153,6 +168,7 @@ pub fn plan_of(policy: Policy) -> Option<RoutePlan> {
     }
     let has_headers = policy.cache.is_some() || policy.security_headers.is_some() || policy.hsts.is_some() || policy.cors.is_some()
     let headers = if has_headers { chain.serve(probe_request("GET", #[("Origin", "https://wings.invalid")])).headers } else { #[] }
+    let bearer = policy.bearer.unwrap_or(false)
     let preflight = policy.cors.map(|_| {
         chain.serve(probe_request("OPTIONS", #[("Origin", "https://wings.invalid"), ("Access-Control-Request-Method", "GET")]))
     })
@@ -161,9 +177,10 @@ pub fn plan_of(policy: Policy) -> Option<RoutePlan> {
         preflight
         gate: policy.rate_limit.map(|l| middleware::rate_limit(Probe {}, l))
         max_body_bytes: policy.max_body_bytes.unwrap_or(0)
-        session: policy.session.unwrap_or(false) || policy.login.is_some()
+        session: policy.session.unwrap_or(policy.login.is_some() && !bearer)
         csrf: policy.csrf.unwrap_or(false)
         login: policy.login
+        bearer
     })
 }
 

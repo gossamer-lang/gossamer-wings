@@ -99,7 +99,7 @@ A deployed site accepts agents only when you turn it on:
 [agents]
 enabled = true
 url = "/agents/mcp"        # the default
-calls_per_minute = 60      # per key; past it the response is 429
+calls_per_minute = 60      # per key or token subject; past it the response is 429
 ```
 
 The endpoint serves MCP over Streamable HTTP and serves the site's agent
@@ -113,6 +113,24 @@ wings agent-key ada laptop
 The key is printed once; the site stores only a digest of it. An agent sends
 it as `Authorization: Bearer <key>`, and views and tools read the key's user
 from `ctx.user()`. `auth::revoke_api_key` ends a key.
+
+MCP clients that sign in through OAuth take a token from an identity provider
+instead. Turn on the `jwt` backend with the endpoint's address as an audience
+([JWTs from an identity provider](topics/auth.md#jwts-from-an-identity-provider)):
+
+```toml
+[auth]
+backends = ["password", "api_key", "jwt"]
+
+[jwt]
+issuer = "https://login.example.com/"
+audiences = ["https://example.com/agents/mcp"]
+```
+
+The site then publishes `/.well-known/oauth-protected-resource/agents/mcp`
+(RFC 9728), naming the issuer, and its 401 responses point to it, so a client
+finds where to get a token. Each token's subject has its own
+`calls_per_minute`.
 
 ## After Every Change
 

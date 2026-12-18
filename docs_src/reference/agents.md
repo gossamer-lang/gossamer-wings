@@ -29,11 +29,12 @@ A tool an app offers agents without a route: its name, description, input JSON S
 pub struct Endpoint
 ```
 
-The production endpoint for agents, at `[agents] url`: MCP over Streamable HTTP, accepting only API keys issued by `wings::auth` (`wings agent-key`), each limited to `[agents] calls_per_minute`.
+The production endpoint for agents, at `[agents] url`: MCP over Streamable HTTP, accepting bearer tokens the site's backends accept (API keys from `wings agent-key`, and with the `jwt` backend, tokens from the identity provider), each limited to `[agents] calls_per_minute`.
 
 | Method | Does |
 |---|---|
-| `serve(&self, r: http::Request) -> http::Response` | The response to an agent's request: a 401 without a valid key, a 429 over the key's calls per minute, and the MCP reply otherwise. |
+| `serve(&self, r: http::Request) -> http::Response` | The response to an agent's request: a 401 without a token the backends accept, a 429 over the token's calls per minute, and the MCP reply otherwise. |
+| `metadata(&self, r: http::Request) -> http::Response` | The Protected Resource Metadata (RFC 9728) for the endpoint: its URL and the `[jwt]` issuer that grants tokens for it. A 404 unless the `jwt` backend is on. |
 
 ## Functions
 
@@ -84,3 +85,11 @@ pub fn endpoint(site: Frozen<Site>) -> Endpoint
 ```
 
 The endpoint that serves `site`'s agent routes and tools.
+
+### `metadata_path`
+
+```gossamer
+pub fn metadata_path(site: Frozen<Site>) -> String
+```
+
+The path of the endpoint's OAuth 2.0 Protected Resource Metadata (RFC 9728), which MCP clients read to find the identity provider to get a token from: `/.well-known/oauth-protected-resource/agents/mcp`.

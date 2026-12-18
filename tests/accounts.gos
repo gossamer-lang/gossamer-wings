@@ -2,11 +2,11 @@
 // through `wings::test`'s client.
 
 use {
-    std::{errors, http}
-    web::form
+    std::{errors, http, time}
+    web::{form, totp}
     wings
     wings::{auth, sessions, test}
-    wings::policy::{Policy, login_required}
+    wings::policy::{Policy, bearer_required, login_required}
     wings::urls::{agent, get, post}
     wings::views::{Ctx, HttpError, redirect, text}
 }
@@ -63,6 +63,9 @@ fn demo() -> wings::App {
             get("publish/", whoami, name: "publish", policy: login_required(permission: "blog.publish"))
             post("signup/", signup, name: "signup", policy: csrf)
             agent("whoami", whoami, name: "who-am-i", about: "The user the key belongs to")
+            get("api/me/", whoami, name: "api-me", policy: bearer_required())
+            post("api/notes/", whoami, name: "api-notes", policy: bearer_required(permission: "notes.write"))
+            get("either/", whoami, name: "either", policy: Policy { bearer: Some(true), session: Some(true), login: login_required().login })
         ]
     }
 }
@@ -263,5 +266,132 @@ fn a_form_binds_or_says_what_is_wrong() -> Result<(), errors::Error> {
     let bad = c.post("/signup/", #[("name", "ada"), ("age", "old")])
     assert_eq(bad.status, 400)
     assert_eq(bad.body, "age: must be a whole number")
+    Ok(())
+}
+
+// The text between `start` and the next `end` after it in `body`.
+fn between(body: String, start: String, end: String) -> String {
+    let Some((_, rest)) = body.split_once(start) else {
+        return ""
+    }
+    rest.split_once(end).map(|(inside, _)| inside).unwrap_or("")
+}
+
+#[test]
+fn an_authenticator_app_signs_in_once_per_code_and_recovery_codes_stand_in() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo()])?
+    let mut db = c.db()?
+    let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    auth::set_two_factor(&mut db, ada, true)?
+    sign_in(&mut c, "ada", PASSWORD)
+    let mailed = c.sent_mail()
+    let emailed = mail_text(mailed[mailed.len() - 1]).split("code is ").last().unwrap_or("").substring(0, 6)
+    assert_eq(c.post("/accounts/two-factor/", #[("code", emailed)]).status, 303)
+    let setup = c.get("/accounts/settings/two-factor/app/")
+    assert_eq(setup.status, 200, setup.body)
+    assert(setup.body.contains("<svg xmlns="), "the page shows the QR code as markup, not text")
+    let secret = between(setup.body, "<code>", "</code>")
+    assert_eq(secret.len(), 32, setup.body)
+    assert_eq(c.post("/accounts/settings/two-factor/app/", #[("code", "000000")]).status, 400)
+    let step = time::now() / 1000 / totp::PERIOD_SECS
+    let confirmed = c.post("/accounts/settings/two-factor/app/", #[("code", totp::code_at(secret, step)?)])
+    assert_eq(confirmed.status, 200, confirmed.body)
+    let recovery = confirmed.body.split("<li><code>").skip(1).map(|part| part.split("</code>").first().unwrap_or(""))
+    assert_eq(recovery.len(), 10, confirmed.body)
+    assert(c.get("/accounts/settings/two-factor/").body.contains("value=\"app\" checked"))
+    c.post("/accounts/logout/", #[])
+
+    let before = c.sent_mail().len()
+    assert_eq(test::location(sign_in(&mut c, "ada", PASSWORD)), "/accounts/two-factor/")
+    assert_eq(c.sent_mail().len(), before, "the app replaces emailed codes")
+    assert(c.get("/accounts/two-factor/").body.contains("authenticator app"))
+    assert_eq(c.post("/accounts/two-factor/", #[("code", totp::code_at(secret, step)?)]).status, 400, "the code that confirmed the app is used up")
+    let next = totp::code_at(secret, step + 1)?
+    assert_eq(c.post("/accounts/two-factor/", #[("code", next)]).status, 303)
+    assert_eq(c.get("/whoami/").body, "ada")
+    c.post("/accounts/logout/", #[])
+
+    sign_in(&mut c, "ada", PASSWORD)
+    assert_eq(c.post("/accounts/two-factor/", #[("code", next)]).status, 400, "a code signs in once")
+    assert_eq(c.post("/accounts/two-factor/", #[("code", recovery[0].to_uppercase())]).status, 303)
+    assert_eq(c.get("/whoami/").body, "ada")
+    c.post("/accounts/logout/", #[])
+    sign_in(&mut c, "ada", PASSWORD)
+    assert_eq(c.post("/accounts/two-factor/", #[("code", recovery[0])]).status, 400, "a recovery code works once")
+    c.post("/accounts/two-factor/", #[("code", recovery[1])])
+
+    assert_eq(c.post("/accounts/settings/two-factor/", #[("method", "off")]).status, 303)
+    c.post("/accounts/logout/", #[])
+    assert_eq(test::location(sign_in(&mut c, "ada", PASSWORD)), "/")
+    Ok(())
+}
+
+#[test]
+fn wrong_codes_are_limited_per_user_across_sign_ins() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo()])?
+    let mut db = c.db()?
+    let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    auth::set_two_factor(&mut db, ada, true)?
+    let mut refused = 0
+    for _ in 0..4 {
+        sign_in(&mut c, "ada", PASSWORD)
+        for _ in 0..3 {
+            if c.post("/accounts/two-factor/", #[("code", "abcdef")]).status == 429 { refused += 1 }
+        }
+    }
+    assert(refused >= 2, f"after ten wrong codes the page refuses more ({refused} refused)")
+    Ok(())
+}
+
+#[test]
+fn a_bearer_route_takes_api_keys_and_refuses_everything_else() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo()])?
+    let mut db = c.db()?
+    let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    let key = auth::create_api_key(&mut db, ada, "script")?
+    let none = c.get("/api/me/")
+    assert_eq(none.status, 401)
+    assert_eq(test::header(none, "WWW-Authenticate"), "Bearer realm=\"wings\"")
+    let bad = c.get_with("/api/me/", #[("Authorization", "Bearer wk_nope")])
+    assert_eq(bad.status, 401)
+    assert(test::header(bad, "WWW-Authenticate").contains("invalid_token"))
+    assert_eq(c.get_with("/api/me/", #[("Authorization", f"bearer {key}")]).body, "ada", "the scheme is case-insensitive")
+    sign_in(&mut c, "ada", PASSWORD)
+    assert_eq(c.get("/api/me/").status, 401, "a session cookie does not sign a token-only route")
+    assert_eq(c.get("/either/").body, "ada", "a route with a session takes either")
+    let post = http::Request { method: "POST", path: "/api/notes/", query: "", headers: #[("Host", test::HOST), ("Authorization", f"Bearer {key}")], body: "" }
+    assert_eq(c.request(post).status, 403, "the key's user lacks the permission; no CSRF token is asked for")
+    auth::grant(&mut db, ada, "notes.write")?
+    assert_eq(c.request(post).body, "ada")
+    assert(test::header(c.request(post), "Set-Cookie") == "", "a token request saves no session")
+    Ok(())
+}
+
+#[test]
+fn backends_are_tried_in_the_order_the_settings_list() -> Result<(), errors::Error> {
+    let only_keys = test::client(#[auth::app(), demo()], "[auth]\nbackends = [\"api_key\"]\n")
+    let mut c = only_keys?
+    let mut db = c.db()?
+    auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    assert_eq(sign_in(&mut c, "ada", PASSWORD).status, 400, "without the password backend, the form signs no one in")
+    let unknown = test::client(#[auth::app(), demo()], "[auth]\nbackends = [\"ldap\"]\n")
+    assert(unknown.is_err_and(|e| e.message().contains("ldap") && e.message().contains("password")))
+    let lookup = auth::Backend {
+        name: "directory"
+        sign_in: Some(|site: Frozen<wings::views::Site>, login: String, plain: String| -> Result<Option<auth::Account>, errors::Error> {
+            let Some(pool) = site.pool else {
+                return Ok(None)
+            }
+            if plain != "from the directory" { return Ok(None) }
+            let mut conn = pool.acquire()?
+            auth::find_user(&mut conn, login)
+        })
+    }
+    let custom = wings::App { name: "directory", backends: #[lookup] }
+    let mut d = test::client(#[auth::app(), demo(), custom], "[auth]\nbackends = [\"directory\", \"password\"]\n")?
+    let mut ddb = d.db()?
+    auth::create_user(&mut ddb, "grace", "", PASSWORD)?
+    assert_eq(sign_in(&mut d, "grace", "from the directory").status, 303)
+    assert_eq(d.get("/whoami/").body, "grace")
     Ok(())
 }

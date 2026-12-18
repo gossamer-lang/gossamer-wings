@@ -14,7 +14,7 @@ Wings has two parts:
   command that made the project.
 
 Both need the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer)
-(`gos`) 0.93.1 or newer on the `PATH`, because `wings run` and the other
+(`gos`) 0.93.2 or newer on the `PATH`, because `wings run` and the other
 project commands build the project with `gos`.
 Set `GOS` to the path of a `gos` executable to use that toolchain instead of
 the first one on the `PATH`.

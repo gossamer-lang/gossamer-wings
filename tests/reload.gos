@@ -4,6 +4,7 @@
 use {
     std::{env, errors, fs, path}
     std::process::{Command, Stdio}
+    wings::settings
 }
 
 /// Serves a site of 200 named routes as often as its second argument says, in
@@ -69,7 +70,7 @@ fn a_stopped_debug_site_leaves_nothing_in_memory() -> Result<(), errors::Error> 
     version = "0.1.0"
 
     [dependencies]
-    "github.com/gossamer-lang/gossamer-wings" = {{ path = '{checkout}' }}
+    "github.com/gossamer-lang/gossamer-wings" = {{ path = {settings::toml_string(checkout)} }}
     """.bytes())?
     fs::write(path::join(root, "src/main.gos"), PROGRAM.bytes())?
     // The toolchain running this test, which `gos` names in `GOS`.

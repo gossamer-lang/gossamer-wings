@@ -28,6 +28,7 @@ One app of a project: its routes, the migrations for its tables, and the folders
 | `tools: Vec<agents::Tool> = #[]` | Tools the app offers agents, in addition to its `agent` routes. |
 | `default_templates: Vec<(String, String)> = #[]` | Templates the app includes, as `(name, text)`, used unless the project has a template of the same name. |
 | `commands: Vec<Command> = #[]` | Commands the app adds to `wings`: `wings <name> [args]` runs one. |
+| `backends: Vec<auth::Backend> = #[]` | Ways of recognising users the app offers; `[auth] backends` turns them on by name. |
 
 ### `Command`
 
@@ -106,6 +107,14 @@ pub fn site_without_database(settings: Settings, apps: Vec<App>) -> Result<Site,
 ```
 
 The site built from `apps`, without a database pool, for the development tools to read while a running server has the database open.
+
+### `backends_of`
+
+```gossamer
+pub fn backends_of(settings: Settings, apps: Vec<App>) -> Result<Vec<auth::Backend>, errors::Error>
+```
+
+The backends `[auth] backends` names, in its order, from those the `apps` offer. A site whose apps offer none (no `auth::app()`) has none. A name no app offers, or that two apps offer, is an error.
 
 ### `keys`
 

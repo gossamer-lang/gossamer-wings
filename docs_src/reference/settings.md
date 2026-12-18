@@ -14,8 +14,10 @@ a `true` or `false` key takes `true`, `1` or `yes`, and `false`, `0` or `no`.
 
 A value of the wrong type, an unknown middleware, a `[sessions] store` or
 `[media] store` that is not one of its choices, a zone the machine does not
-know, and an `[i18n] default` that `locales` does not list each stop the site
-at startup, naming the key.
+know, an `[i18n] default` that `locales` does not list, `[jwt]` settings that
+do not fit together, and an `[oidc]` provider without a `client_id` each stop
+the site at startup, naming the key. So does an `[auth] backends` name that no
+app offers.
 
 An app reads a section of the file with `settings::section::<T>(settings, "name")`
 ([Projects and apps](../topics/projects.md#settings)).
@@ -92,6 +94,54 @@ An app reads a section of the file with `settings::section::<T>(settings, "name"
 | `password_min_len` | `10` | `GOSWINGS_AUTH_PASSWORD_MIN_LEN` | The fewest characters a password may have |
 | `redirect_url` | `"/"` | `GOSWINGS_AUTH_REDIRECT_URL` | Where signing in leads when no `next` is given |
 | `reset_ttl_secs` | `3600` | `GOSWINGS_AUTH_RESET_TTL_SECS` | How long a password reset link works, in seconds |
+| `backends` | `["password", "api_key"]` | `GOSWINGS_AUTH_BACKENDS` | The backends that recognise users, in the order tried: `password`, `api_key`, `jwt`, and any an app offers |
+| `totp_issuer` | `""` | `GOSWINGS_AUTH_TOTP_ISSUER` | The site's name in authenticator apps; the site's host when empty |
+
+## `[jwt]`
+
+Bearer JWTs from an identity provider, read when `[auth] backends` lists `jwt`
+([JWTs from an identity provider](../topics/auth.md#jwts-from-an-identity-provider)).
+With `jwt` listed, `issuer` and `audiences` are required, and `algorithms`
+lists HMAC algorithms exactly when `secret` is set.
+
+| Key | Default | Variable | Meaning |
+|---|---|---|---|
+| `algorithms` | `["RS256", "RS384", "RS512", "ES256", "EdDSA"]` | `GOSWINGS_JWT_ALGORITHMS` | The signing algorithms accepted; `HS256`, `HS384` or `HS512` with `secret` |
+| `audiences` | `[]` | `GOSWINGS_JWT_AUDIENCES` | A token's `aud` must contain one of these |
+| `create_users` | `false` | `GOSWINGS_JWT_CREATE_USERS` | Make a user for a subject the site has not seen |
+| `issuer` | `""` | `GOSWINGS_JWT_ISSUER` | The `iss` every token must carry |
+| `jwks_url` | `""` | `GOSWINGS_JWT_JWKS_URL` | Where the issuer publishes its keys; read from its OpenID configuration when empty |
+| `leeway_secs` | `60` | `GOSWINGS_JWT_LEEWAY_SECS` | Clock difference allowed on `exp` and `nbf`, in seconds |
+| `link_by_email` | `false` | `GOSWINGS_JWT_LINK_BY_EMAIL` | Link a new subject to the user with the token's email, when `email_verified` is true |
+| `public_key` | `""` | `GOSWINGS_JWT_PUBLIC_KEY` | A PEM file with the one public key tokens are signed with, instead of a key set |
+| `secret` | `""` | `GOSWINGS_JWT_SECRET` | A shared secret of at least 32 bytes for HS256, HS384 and HS512 tokens |
+
+## `[oidc.<name>]`
+
+One table per provider users can sign in with
+([Signing in with another site](../topics/auth.md#signing-in-with-another-site)).
+The name is the URL segment, lowercase letters, digits and `-`; `google`,
+`github` and `gitlab` are presets that fill in the provider's endpoints. An
+environment variable reaches into a table the file has:
+`GOSWINGS_OIDC_GOOGLE_CLIENT_SECRET` sets `[oidc.google] client_secret`.
+
+| Key | Default | Variable | Meaning |
+|---|---|---|---|
+| `authorization_endpoint` | `""` | `GOSWINGS_OIDC_<NAME>_AUTHORIZATION_ENDPOINT` | Where to send the visitor; discovered from `issuer` when empty |
+| `client_id` | `""` | `GOSWINGS_OIDC_<NAME>_CLIENT_ID` | The site's client id at the provider; required |
+| `client_secret` | `""` | `GOSWINGS_OIDC_<NAME>_CLIENT_SECRET` | The site's client secret; set it from the environment |
+| `create_users` | `true` | `GOSWINGS_OIDC_<NAME>_CREATE_USERS` | Make an account for someone the site has not seen |
+| `email_field` | `""` | `GOSWINGS_OIDC_<NAME>_EMAIL_FIELD` | The userinfo field with the email, for a provider without ID tokens (`email`) |
+| `issuer` | `""` | `GOSWINGS_OIDC_<NAME>_ISSUER` | The OpenID Connect issuer; empty for a plain OAuth 2.0 provider |
+| `label` | `""` | `GOSWINGS_OIDC_<NAME>_LABEL` | The sign-in button's text; the preset's or the table's name when empty |
+| `link_by_email` | `false` | `GOSWINGS_OIDC_<NAME>_LINK_BY_EMAIL` | Link a first sign-in to the account with the same email, when the provider verified it |
+| `preset` | `""` | `GOSWINGS_OIDC_<NAME>_PRESET` | `google`, `github` or `gitlab`; the table's name when that is one |
+| `scopes` | `[]` | `GOSWINGS_OIDC_<NAME>_SCOPES` | The scopes asked for; the preset's, or `openid email profile` |
+| `subject_field` | `""` | `GOSWINGS_OIDC_<NAME>_SUBJECT_FIELD` | The userinfo field with the user's id (`sub`; GitHub: `id`) |
+| `token_auth` | `""` | `GOSWINGS_OIDC_<NAME>_TOKEN_AUTH` | `client_secret_basic` or `client_secret_post`; the preset's or the discovered choice when empty |
+| `token_endpoint` | `""` | `GOSWINGS_OIDC_<NAME>_TOKEN_ENDPOINT` | Where codes are exchanged; discovered from `issuer` when empty |
+| `userinfo_endpoint` | `""` | `GOSWINGS_OIDC_<NAME>_USERINFO_ENDPOINT` | Where a plain OAuth 2.0 provider gives the user's details |
+| `username_field` | `""` | `GOSWINGS_OIDC_<NAME>_USERNAME_FIELD` | The userinfo field with the username (`preferred_username`; GitHub: `login`) |
 
 ## `[mail]`
 

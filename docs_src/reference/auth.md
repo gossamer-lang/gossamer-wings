@@ -5,7 +5,7 @@ description: Reference for wings::auth: users, groups, permissions, sign-in and 
 
 # wings::auth
 
-Users, groups, permissions, the sign-in pages and API keys ([Users and permissions](../topics/auth.md)).
+Users, groups, permissions, the sign-in pages, backends and API keys ([Users and permissions](../topics/auth.md)).
 
 ## Types
 
@@ -27,6 +27,33 @@ A row of `auth_users`.
 | `is_staff: bool = false` |  |
 | `is_superuser: bool = false` |  |
 | `two_factor: bool = false` |  |
+
+### `Backend`
+
+```gossamer
+pub struct Backend
+```
+
+A way of recognising users. An app lists the backends it offers in `App.backends`, and `[auth] backends` turns them on, in the order they are tried. A backend fills either hook, or both.
+
+| Field | Meaning |
+|---|---|
+| `name: String` | The name `[auth] backends` uses. |
+| `sign_in: Option<Fn(Frozen<Site>, String, String) -> Result<Option<Account>, errors::Error>> = None` | The account a name and password from the sign-in form belong to; `None` if this backend does not know them, so the next is tried. |
+| `bearer: Option<Fn(Frozen<Site>, String) -> Result<Option<Bearer>, errors::Error>> = None` | Who an `Authorization: Bearer` token belongs to; `None` if this backend does not know the token, so the next is tried. |
+
+### `Bearer`
+
+```gossamer
+pub struct Bearer
+```
+
+The user a bearer token belongs to.
+
+| Field | Meaning |
+|---|---|
+| `user: User` |  |
+| `credential: String` | The token's identity for rate limits (`api-key:12`), so each key or subject has its own budget. |
 
 ### `Failures`
 
@@ -60,13 +87,45 @@ pub fn migrations() -> Vec<Migration>
 
 The tables `wings::auth` uses.
 
+### `password_backend`
+
+```gossamer
+pub fn password_backend() -> Backend
+```
+
+The `password` backend: a username or email and the password stored for it.
+
+### `api_key_backend`
+
+```gossamer
+pub fn api_key_backend() -> Backend
+```
+
+The `api_key` backend: the keys `create_api_key` issues (`wk_...`).
+
+### `sign_in_with_backends`
+
+```gossamer
+pub fn sign_in_with_backends(site: Frozen<Site>, login: String, plain: String) -> Result<Option<Account>, errors::Error>
+```
+
+The account `login` and `plain` sign in as, through the site's backends in order.
+
+### `bearer_user`
+
+```gossamer
+pub fn bearer_user(site: Frozen<Site>, token: String) -> Result<Option<Bearer>, errors::Error>
+```
+
+The user `token` belongs to, through the site's backends in order.
+
 ### `create_user`
 
 ```gossamer
 pub fn create_user(conn: &mut db::Db, username: String, email: String, plain: String, is_staff: bool = false, is_superuser: bool = false) -> Result<i64, errors::Error>
 ```
 
-Creates an active user and returns its id. A username that is already taken is an error.
+Creates an active user and returns its id. A username that is already taken is an error. An empty `plain` makes an account no password signs in to, as for someone who signs in through another site.
 
 ### `set_password`
 
@@ -188,6 +247,14 @@ pub fn logout(ctx: Ctx) -> Result<(), errors::Error>
 
 Signs the request's user out and ends its session.
 
+### `finish_sign_in`
+
+```gossamer
+pub fn finish_sign_in(ctx: Ctx, account: Account, next: String) -> Result<http::Response, HttpError>
+```
+
+Signs `account` in after its first factor (a password, or another site) and redirects to `next`, or first to the page asking for the second factor the account uses: its authenticator app, or a code emailed to it.
+
 ### `create_api_key`
 
 ```gossamer
@@ -212,6 +279,14 @@ pub fn user_for_key(site: Frozen<Site>, key: String) -> Result<Option<(i64, User
 
 The key's id and user, if `key` was issued by the site to an active user.
 
+### `token_digest`
+
+```gossamer
+pub fn token_digest(site: Frozen<Site>, kind: String, token: String) -> String
+```
+
+The digest of a token of `kind`, keyed with the site's key. Tables store only digests, so a leaked table has no usable tokens.
+
 ## Constants
 
 ### `HASH_KEY`
@@ -228,7 +303,7 @@ The session key for a fingerprint of the user's password hash, so changing a pas
 pub const CODE_TTL_MS: i64 = 5 * 60 * 1000
 ```
 
-How long an emailed sign-in code stays valid.
+How long an emailed sign-in code, or a sign-in waiting for an app code, stays valid.
 
 ### `CODE_ATTEMPTS`
 

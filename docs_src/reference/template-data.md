@@ -80,3 +80,20 @@ The template of `contrib::markdown_page` and `contrib::markdown_folder`:
 | `.posts.has_next`, `.posts.next` | Whether a page comes after, and its number |
 | `.posts.start_index`, `.posts.end_index` | The positions of the page's first and last items |
 | `.posts.links` | Links: each with `.number`, `.current` and `.gap` |
+
+## The Account Pages
+
+The pages of `auth::app()`, for a project that writes its own
+`templates/auth/<page>.html` ([Users and permissions](../topics/auth.md#the-pages)).
+Each also gets the values of [a page](#a-page).
+
+| Template | Values |
+|---|---|
+| `auth/login.html` | `.form` (`.form.values.login`), `.next`, `.error`, `.reset_url`, `.providers` (each with `.name`, `.label`, `.url`) |
+| `auth/two_factor.html` | `.error`, `.app` (true when the code comes from an authenticator app or is a recovery code) |
+| `auth/two_factor_settings.html` | `.method` (`app`, `email` or `off`), `.error`, `.app_url` |
+| `auth/two_factor_app.html` | `.qr_svg` (the QR code, inserted as markup), `.secret`, `.error`, `.enrolled` |
+| `auth/recovery_codes.html` | `.codes`, `.settings_url` |
+| `auth/oidc_error.html` | `.provider`, `.message`, `.login_url` |
+| `auth/reset.html` | `.form`, `.sent`, `.error` |
+| `auth/reset_confirm.html` | `.form`, `.invalid`, `.reset_url` |

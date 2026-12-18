@@ -11,4 +11,6 @@
 <button type="submit">Sign in</button>
 </form>
 <p class="note"><a href="{{.reset_url}}">Forgot your password?</a></p>
+{{if .providers}}<p class="note">Or sign in with:</p>
+<ul class="providers">{{range .providers}}<li><a href="{{.url}}">{{.label}}</a></li>{{end}}</ul>{{end}}
 {{end}}
