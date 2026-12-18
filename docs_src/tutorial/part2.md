@@ -1,5 +1,5 @@
 ---
-title: "Tutorial 2: Data and the admin - Gossamer Wings"
+title: "Tutorial 2: Data and the admin"
 description: Declare a table in a migration, apply it, create a superuser, and add posts in the Gossamer Wings admin site.
 ---
 

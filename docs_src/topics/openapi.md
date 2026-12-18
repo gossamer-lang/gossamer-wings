@@ -1,5 +1,5 @@
 ---
-title: API documentation - Gossamer Wings
+title: API documentation
 description: Describe a Gossamer Wings site's routes in an OpenAPI 3.1 document, generated from what each route declares, with a page that lists them.
 ---
 

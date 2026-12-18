@@ -1,5 +1,5 @@
 ---
-title: Keep sessions in the database - Gossamer Wings
+title: Keep sessions in the database
 description: Move Gossamer Wings sessions from signed cookies into a database table, so the server can end them.
 ---
 

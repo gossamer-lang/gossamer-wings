@@ -1,5 +1,5 @@
 ---
-title: "wings::timezone - Gossamer Wings"
+title: "wings::timezone"
 description: "Reference for wings::timezone: displaying and parsing times in a time zone."
 ---
 

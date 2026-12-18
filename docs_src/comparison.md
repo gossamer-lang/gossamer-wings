@@ -1,5 +1,5 @@
 ---
-title: Compared - Gossamer Wings
+title: Compared
 description: What Gossamer Wings includes, next to Django, Axum, FastHTTP, and FastAPI.
 ---
 

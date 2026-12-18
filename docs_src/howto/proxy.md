@@ -1,5 +1,5 @@
 ---
-title: Run behind a proxy - Gossamer Wings
+title: Run behind a proxy
 description: Run a Gossamer Wings site behind nginx, Caddy or another reverse proxy, with the client's address, scheme and host passed through.
 ---
 

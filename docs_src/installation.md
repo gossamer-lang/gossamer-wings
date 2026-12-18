@@ -1,5 +1,5 @@
 ---
-title: Installation - Gossamer Wings
+title: Installation
 description: Install the wings command on Linux, FreeBSD, macOS or Windows from a release package, or build it from source with the Gossamer toolchain.
 ---
 

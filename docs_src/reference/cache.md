@@ -1,5 +1,5 @@
 ---
-title: "wings::cache - Gossamer Wings"
+title: "wings::cache"
 description: "Reference for wings::cache: cached pages and values."
 ---
 

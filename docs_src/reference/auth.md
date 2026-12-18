@@ -1,5 +1,5 @@
 ---
-title: "wings::auth - Gossamer Wings"
+title: "wings::auth"
 description: "Reference for wings::auth: users, groups, permissions, sign-in and API keys."
 ---
 

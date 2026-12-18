@@ -1,5 +1,5 @@
 ---
-title: Use PostgreSQL - Gossamer Wings
+title: Use PostgreSQL
 description: Switch a Gossamer Wings site from terndb to PostgreSQL, run it, test on it, and build for it.
 ---
 

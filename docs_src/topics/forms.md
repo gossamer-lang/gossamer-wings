@@ -1,5 +1,5 @@
 ---
-title: Forms and validation - Gossamer Wings
+title: Forms and validation
 description: Bind HTML forms to structs in Gossamer Wings, validate them field by field, show them again with what was typed and what was wrong, and protect them with CSRF tokens.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: URLs and routing - Gossamer Wings
+title: URLs and routing
 description: Route patterns, captures, route names and reverse, typed input filled from the path, query and body, groups of routes, and route policies in Gossamer Wings.
 ---
 

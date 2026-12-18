@@ -1,5 +1,5 @@
 ---
-title: "Tutorial 5: Tests - Gossamer Wings"
+title: "Tutorial 5: Tests"
 description: Test a Gossamer Wings site with its test client - a fresh database per test, cookies, CSRF tokens - on the VM and as native code.
 ---
 

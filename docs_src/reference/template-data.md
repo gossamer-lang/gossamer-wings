@@ -1,5 +1,5 @@
 ---
-title: Template data - Gossamer Wings
+title: Template data
 description: What each kind of Gossamer Wings page is given to render - the view's data and the values Wings adds.
 ---
 

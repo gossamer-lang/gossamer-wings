@@ -1,5 +1,5 @@
 ---
-title: WebSockets - Gossamer Wings
+title: WebSockets
 description: Handle WebSocket connections in Gossamer Wings on the same port and route table as the site's pages.
 ---
 

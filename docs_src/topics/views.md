@@ -1,5 +1,5 @@
 ---
-title: Views - Gossamer Wings
+title: Views
 description: Gossamer Wings views - the request context, building responses, rendering pages, redirects, JSON, errors and error pages.
 ---
 

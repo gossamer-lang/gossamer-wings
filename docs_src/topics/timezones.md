@@ -1,5 +1,5 @@
 ---
-title: Time zones - Gossamer Wings
+title: Time zones
 description: Keep times as instants in Gossamer Wings, and show and read them in the site's zone or a zone each visitor chooses.
 ---
 

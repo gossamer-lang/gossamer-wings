@@ -1,5 +1,5 @@
 ---
-title: Sessions - Gossamer Wings
+title: Sessions
 description: Keep values between a visitor's requests in Gossamer Wings, in a signed cookie or in the database.
 ---
 

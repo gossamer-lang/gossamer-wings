@@ -1,5 +1,5 @@
 ---
-title: Gossamer Wings - a web framework for Gossamer
+title: A web framework for Gossamer
 description: Gossamer Wings is a full-stack web framework for Gossamer. Routing, typed views, templates, migrations and an embedded database are built in, and the whole site compiles to one fast native binary.
 hide:
   - navigation

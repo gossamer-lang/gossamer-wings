@@ -1,5 +1,5 @@
 ---
-title: Static files - Gossamer Wings
+title: Static files
 description: How Gossamer Wings serves stylesheets, scripts and images - where they are found, hashed URLs that browsers cache forever, and linking them from templates and views.
 ---
 

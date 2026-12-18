@@ -1,5 +1,5 @@
 ---
-title: Change the admin's look - Gossamer Wings
+title: Change the admin's look
 description: Override the Gossamer Wings admin site's templates from your project.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: "wings::mail - Gossamer Wings"
+title: "wings::mail"
 description: "Reference for wings::mail: the site's mailer."
 ---
 

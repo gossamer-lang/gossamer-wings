@@ -1,5 +1,5 @@
 ---
-title: "wings::openapi - Gossamer Wings"
+title: "wings::openapi"
 description: "Reference for wings::openapi: the site's OpenAPI document."
 ---
 

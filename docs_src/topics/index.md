@@ -1,5 +1,5 @@
 ---
-title: Topic guides - Gossamer Wings
+title: Topic guides
 description: Guides to each part of Gossamer Wings - projects, routing, views, templates, databases, migrations, forms, users, the admin, security, caching and more.
 ---
 

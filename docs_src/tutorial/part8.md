@@ -1,5 +1,5 @@
 ---
-title: "Tutorial 8: Shipping - Gossamer Wings"
+title: "Tutorial 8: Shipping"
 description: Build a Gossamer Wings site for a server, set its secret key and address, migrate, and run it, with an optional tool for agents.
 ---
 

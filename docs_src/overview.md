@@ -1,5 +1,5 @@
 ---
-title: Overview - Gossamer Wings
+title: Overview
 description: A quick look at what a Gossamer Wings site is made of - tables, queries, routes, views, templates and the admin - before the tutorial builds one.
 ---
 

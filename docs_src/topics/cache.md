@@ -1,5 +1,5 @@
 ---
-title: Caching - Gossamer Wings
+title: Caching
 description: Cache whole pages, or values that are slow to compute, in the Gossamer Wings cache, with expiry, per-header variants, and a command to empty it.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: Serve HTTPS - Gossamer Wings
+title: Serve HTTPS
 description: Serve a Gossamer Wings site over HTTPS from the program itself, with a certificate and key.
 ---
 

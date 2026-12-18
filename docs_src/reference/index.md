@@ -1,5 +1,5 @@
 ---
-title: Reference - Gossamer Wings
+title: Reference
 description: Reference for Gossamer Wings - commands, settings, template data, the query builder and every module.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: Testing - Gossamer Wings
+title: Testing
 description: Test a Gossamer Wings site with its in-process test client - a fresh database per test, cookies and CSRF tokens handled, forms, JSON, files, headers, mail - on the VM, natively, and on PostgreSQL.
 ---
 
