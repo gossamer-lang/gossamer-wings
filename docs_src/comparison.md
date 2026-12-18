@@ -22,7 +22,10 @@ usual features of a full-stack framework, leaving out the ORM.
 | Users, groups and permissions | Yes | Yes | No | No | Partial (OAuth2 and API-key helpers, no user model) |
 | Password hashing | Yes | Yes | No | No | No |
 | Password reset by email | Yes | Yes | No | No | No |
-| Two-factor sign-in | Add-on | Yes | No | No | No |
+| Two-factor sign-in | Add-on (django-otp, django-allauth) | Yes (authenticator app or email, with recovery codes) | No | No | No |
+| Sign in with Google, GitHub or any OpenID Connect provider | Add-on (django-allauth) | Yes | No | No | No |
+| Bearer JWTs from an identity provider | Add-on (djangorestframework-simplejwt) | Yes (key sets fetched and refreshed) | Add-on (jsonwebtoken) | No | Partial (OAuth2 helpers; verifying is yours) |
+| Pluggable authentication backends | Yes | Yes | No | No | No |
 | Sessions | Yes | Yes | Add-on (tower-sessions) | No | Yes (signed cookie through Starlette) |
 | CSRF protection | Yes | Yes | No | No | No |
 | Security headers (HSTS, clickjacking, nosniff) | Yes | Yes (per route or site-wide) | Add-on (tower-http) | No | Partial (HTTPS redirect, trusted hosts) |

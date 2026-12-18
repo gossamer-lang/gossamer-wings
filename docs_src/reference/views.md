@@ -53,6 +53,8 @@ What every request shares: the settings, the routes, the templates, the database
 | `time_zone: time::Location = time::Location::utc()` | The time zone from `[time] zone`. |
 | `cache: Option<cache::Store> = None` | The cache, if `[cache] enabled` is set. |
 | `migrations: Vec<sqlx::migrate::Migration> = #[]` | Every app's migrations, in app order, from which the admin reads the schema. |
+| `backends: Vec<auth::Backend> = #[]` | The backends `[auth] backends` turns on, in order. |
+| `identity: Option<identity::Cache> = None` | Discovered providers and fetched key sets, for `[oidc]` sign-ins and the `jwt` backend. |
 
 ### `Keys`
 
@@ -67,6 +69,7 @@ One key per use, each derived from `[secret] key`, so if one leaks the others st
 | `session: Vec<u8> = #[]` |  |
 | `csrf: Vec<u8> = #[]` |  |
 | `tokens: Vec<u8> = #[]` |  |
+| `totp: Vec<u8> = #[]` | Encrypts the secrets of authenticator apps. |
 
 ### `User`
 
@@ -106,6 +109,7 @@ What a route's policy prepares for its view: the session, the CSRF token, and th
 | `csrf_token: String = ""` |  |
 | `csrf_issued: bool = false` |  |
 | `user: Option<User> = None` |  |
+| `bearer: bool = false` | The user came from an `Authorization: Bearer` token, so the request has no session. |
 
 ### `Ctx`
 

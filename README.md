@@ -15,7 +15,7 @@ guides and reference.
 Download the `wings` command from the
 [releases page](https://github.com/gossamer-lang/gossamer-wings/releases): packages for
 Linux (`.deb`, `.rpm`, AppImage, tarball), FreeBSD, macOS and Windows (installer and zip).
-Wings also needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.93.1
+Wings also needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.93.2
 or newer on the `PATH`.
 
 ```sh
@@ -47,6 +47,14 @@ A route can set a `Policy` for cache headers, CORS, security headers, a rate lim
 a body size limit. `get_with::<In>` parses a request into a struct before the view runs.
 Observers passed to `wings::main(apps, observers: ..)` handle logging and metrics.
 Site-wide middleware stays off until you list it under `[server] middleware`.
+
+## Users
+
+`auth::app()` adds users, groups and permissions, with sign-in by password, a second
+factor from an authenticator app or by email, and sign-in with Google, GitHub, GitLab
+or any OpenID Connect provider (`[oidc.<name>]`). API routes take bearer tokens:
+API keys the site issues, or JWTs from an identity provider (`[jwt]`). Backends listed
+in `[auth] backends` decide who is who, and an app can add its own.
 
 ## Agents
 

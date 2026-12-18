@@ -99,10 +99,12 @@ What a route requires is its policy, checked only on that route:
 A policy sets `cache`, `cors` (a preflight is answered for the route),
 `security_headers`, `hsts`, `rate_limit` (a 429 past the budget),
 `max_body_bytes` (a 413 past it), `session` (the route keeps a session),
-`csrf` (an unsafe request needs the token: a 403 otherwise), and `login`
+`csrf` (an unsafe request needs the token: a 403 otherwise), `login`
 (`login_required()` / `login_required(permission: "blog.publish")`: a visitor
 not signed in is sent to `[auth] login_url`, one without the permission gets
-a 403); `include(prefix, routes, policy: ..)` gives a group one, which a
+a 403), and `bearer` (`bearer_required(permission: ..)` for an API route: an
+`Authorization: Bearer` API key or JWT, no session, no CSRF token, a 401
+without one); `include(prefix, routes, policy: ..)` gives a group one, which a
 route's own fields override.
 
 `wings::main(apps, observers: #[events::log()])` tells observers about every
@@ -217,12 +219,23 @@ a field no column names keeps its default. A primary key is `Type::Id`, an
 `i64` the database assigns, unless a table needs `Type::UuidId`.
 
 Users: list `wings::auth::app()` (sign-in, sign-out, password reset by mail,
-sign-in codes by mail under `accounts/`; its templates are defaults a project
-overrides with `templates/auth/<page>.html`). `auth::create_user`,
-`create_group`, `add_to_group`, `grant`, `grant_group`, `authenticate`, and
+a second factor from an authenticator app or by mail, with recovery codes,
+under `accounts/`; its templates are defaults a project overrides with
+`templates/auth/<page>.html`). `auth::create_user`, `create_group`,
+`add_to_group`, `grant`, `grant_group`, `authenticate`, and
 `login(ctx, account)` / `logout(ctx)`. `wings createsuperuser` makes the first
 user. Sessions live in a signed cookie, or with `[sessions] store =
 "database"` and `wings::sessions::app()` in a table.
+
+Sign-in with other sites: an `[oidc.<name>]` table per provider (`google`,
+`github`, `gitlab` are presets; any other name takes an OpenID Connect
+`issuer`) with `client_id`, and the secret from
+`GOSWINGS_OIDC_<NAME>_CLIENT_SECRET`. Backends recognise users, in the order
+`[auth] backends` lists them: `password`, `api_key`, and `jwt` (bearer tokens
+from `[jwt] issuer` for one of `[jwt] audiences`, keys from the issuer's key
+set; the token's `sub` names a user through `auth_identities`, its scopes
+become `scope:<name>` permissions). An app offers its own as
+`App { backends: #[auth::Backend { name, sign_in: Some(..) }] }`.
 
 Tests: `let mut c = wings::test::client(#[auth::app(), blog::app()])?` builds
 the site on a fresh database; `c.get(path)`, `c.post(path, fields)` (the CSRF
@@ -243,8 +256,10 @@ wings::App {
 into `In` is refused, naming the field.
 
 In production, `[agents] enabled = true` serves the agent routes and app tools
-at `[agents] url` to API keys from `wings agent-key <user> [name]`, each within
-`[agents] calls_per_minute`; `ctx.user()` is the key's user.
+at `[agents] url` to API keys from `wings agent-key <user> [name]` (and, with
+the `jwt` backend, to tokens from the identity provider, named in the RFC 9728
+metadata the site publishes), each within `[agents] calls_per_minute`;
+`ctx.user()` is the token's user.
 
 ## 9. The development tools
 

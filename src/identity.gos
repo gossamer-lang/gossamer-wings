@@ -1,0 +1,496 @@
+// Accounts at other sites: signing in with an OpenID Connect or OAuth 2.0
+// provider (`[oidc.<name>]`), and bearer tokens an identity provider issued
+// (`[jwt]`, the `jwt` backend). Both name a person by an issuer and a
+// subject, which `auth_identities` maps to a user.
+//
+// A provider's sign-in starts at `accounts/oidc/<name>/login/`, which sends
+// the visitor to the provider with a fresh state, nonce, and PKCE challenge
+// kept in the session; the provider sends them back to
+// `accounts/oidc/<name>/callback/`, which checks all three, then signs in
+// the user the identity belongs to, linking or creating one as the settings
+// allow. The account's second factor, if it has one, is still asked for.
+use {
+    std::{errors, fs, http, time}
+    std::crypto::subtle
+    std::encoding::json
+    std::net::url
+    std::sync::MutexCell
+    sqlx
+    sqlx::query
+    web::{jwks, jwt, oidc}
+    crate::{auth, db}
+    crate::auth::{Account, Backend, Bearer}
+    crate::settings::{OidcProvider, Settings}
+    crate::views::{Ctx, HttpError, Site, absolute, is_local_path, redirect, render}
+}
+
+// The session keys of a provider sign-in in progress.
+const STATE_KEY: String = "_oidc_state"
+const NONCE_KEY: String = "_oidc_nonce"
+const VERIFIER_KEY: String = "_oidc_verifier"
+const PROVIDER_KEY: String = "_oidc_provider"
+const NEXT_KEY: String = "_oidc_next"
+
+/// What the site keeps between requests for providers and tokens: their
+/// discovered endpoints, and their key sets, each fetched once and
+/// refreshed as `web::jwks` says.
+pub struct Cache {
+    /// The `[jwt] public_key` file's contents, read when the site starts.
+    pub jwt_pem: String = ""
+    providers: MutexCell<Map<String, oidc::Provider>>
+    key_sets: MutexCell<Map<String, jwks::Remote>>
+}
+
+/// The cache for `settings`, with `[jwt] public_key` read.
+pub fn cache(settings: Settings) -> Result<Cache, errors::Error> {
+    let mut pem = ""
+    if settings.auth.backends.contains("jwt") && settings.jwt.public_key != "" {
+        pem = fs::read_to_string(settings.jwt.public_key).map_err(|e| errors::wrap(e, f"[jwt] public_key {settings.jwt.public_key}"))?
+    }
+    Ok(Cache { jwt_pem: pem, providers: MutexCell::new({}), key_sets: MutexCell::new({}) })
+}
+
+impl Cache {
+    /// The provider for OpenID Connect `issuer`, discovered on first use.
+    pub fn discovered(&self, issuer: String) -> Result<oidc::Provider, errors::Error> {
+        if let Some(p) = self.providers.with(|m| m.get(issuer)) {
+            return Ok(p)
+        }
+        let p = oidc::discover(issuer)?
+        let _ = self.providers.update(|mut m| {
+            m[issuer] = p
+            m
+        })
+        Ok(p)
+    }
+
+    /// The key set at `url`; one `jwks::Remote` per URL, so its cache lasts
+    /// across requests.
+    pub fn key_set(&self, url: String) -> jwks::Remote {
+        if let Some(r) = self.key_sets.with(|m| m.get(url)) {
+            return r
+        }
+        let remote = jwks::Remote::new(url)
+        self.key_sets.update(|mut m| {
+            if !m.contains_key(url) { m[url] = remote }
+            m
+        })[url]
+    }
+}
+
+struct IdentityRow {
+    user_id: i64 = 0
+}
+
+/// The user signed in as `subject` at `issuer`, if one is linked.
+pub fn linked_user(conn: &mut db::Db, issuer: String, subject: String) -> Result<Option<Account>, errors::Error> {
+    let Some(row) = sqlx::optional::<IdentityRow>(conn, query::select("auth_identities").columns(["user_id"]).where_eq("issuer", issuer).where_eq("subject", subject))? else {
+        return Ok(None)
+    }
+    auth::user_by_id(conn, row.user_id)
+}
+
+/// Links `subject` at `issuer` to user `user_id`; linking it again is
+/// harmless.
+pub fn link(conn: &mut db::Db, user_id: i64, issuer: String, subject: String) -> Result<(), errors::Error> {
+    match sqlx::insert(conn, query::insert("auth_identities").set("user_id", user_id).set("issuer", issuer).set("subject", subject).set("created", time::now())) {
+        Ok(_) => Ok(())
+        Err(e) if conn.is_unique_violation(e) => Ok(())
+        Err(e) => Err(e)
+    }
+}
+
+/// Who another site says someone is.
+#[derive(Debug, PartialEq)]
+pub struct Person {
+    pub issuer: String
+    pub subject: String
+    pub email: String = ""
+    /// Whether the provider says it verified `email`.
+    pub email_verified: bool = false
+    /// The username the person prefers, if the provider gives one.
+    pub username: String = ""
+}
+
+/// The account for `p`: the user its identity is linked to; else, with
+/// `link_by_email`, the user with its verified email, now linked; else, with
+/// `create`, a new user, linked. `None` if none of these applies.
+pub fn account_for(conn: &mut db::Db, p: Person, create: bool, link_by_email: bool) -> Result<Option<Account>, errors::Error> {
+    if let Some(a) = linked_user(conn, p.issuer, p.subject)? {
+        return Ok(Some(a))
+    }
+    if link_by_email && p.email_verified && p.email != "" {
+        if let Some(a) = auth::find_user(conn, p.email.to_lowercase())?.filter(|a| a.email == p.email.to_lowercase()) {
+            link(conn, a.id, p.issuer, p.subject)?
+            return Ok(Some(a))
+        }
+    }
+    if !create {
+        return Ok(None)
+    }
+    let id = create_for(conn, p)?
+    link(conn, id, p.issuer, p.subject)?
+    auth::user_by_id(conn, id)
+}
+
+// Creates a user for `p` with no password, under its preferred username, its
+// email's local part, or `user`, with a number added until it is free.
+fn create_for(conn: &mut db::Db, p: Person) -> Result<i64, errors::Error> {
+    let wanted = if p.username != "" { p.username } else if p.email != "" { p.email.split("@").first().unwrap_or("") } else { "user" }
+    let base = clean_username(wanted)
+    let email = if p.email_verified { p.email } else { "" }
+    let mut n = 1
+    loop {
+        let name = if n == 1 { base } else { f"{base}{n}" }
+        match auth::create_user(conn, name, email, "") {
+            Ok(id) => return Ok(id)
+            Err(e) if e.message().contains("taken") => n += 1
+            Err(e) => return Err(e)
+        }
+    }
+}
+
+// `name` as a username: its letters, digits, `.`, `-` and `_`, lowercased.
+fn clean_username(name: String) -> String {
+    let kept: String = name.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c == '.' || c == '-' || c == '_').collect()
+    if kept == "" { "user" } else { kept }
+}
+
+// The text of claim `name`: a string, or a number as text (GitHub's ids).
+fn claim(claims: json::Value, name: String) -> String {
+    let Some(v) = json::get(claims, name) else {
+        return ""
+    }
+    if let Some(s) = json::as_str(v) {
+        return s
+    }
+    match json::as_i64(v) {
+        Some(n) => f"{n}"
+        None => ""
+    }
+}
+
+fn claim_bool(claims: json::Value, name: String) -> bool {
+    json::get(claims, name).is_some_and(|v| json::as_bool(v) == Some(true) || json::as_str(v) == Some("true"))
+}
+
+/// The `jwt` backend: bearer tokens `[jwt]` describes, from the issuer's
+/// key set, `[jwt] public_key`, or `[jwt] secret`. The token's scopes (`scope`
+/// or `scp`) are added to the user's permissions as `scope:<name>`.
+pub fn jwt_backend() -> Backend {
+    Backend {
+        name: "jwt"
+        bearer: Some(|site: Frozen<Site>, token: String| -> Result<Option<Bearer>, errors::Error> {
+            // An API key or other opaque token is not a JWT; leave it to
+            // the other backends.
+            if token.split(".").count() != 3 {
+                return Ok(None)
+            }
+            let Some(claims) = verify_jwt(site, token)? else {
+                return Ok(None)
+            }
+            let j = site.settings.jwt
+            let subject = claim(claims, "sub")
+            if subject == "" {
+                return Ok(None)
+            }
+            let Some(pool) = site.pool else {
+                return Ok(None)
+            }
+            let mut conn = pool.acquire()?
+            let person = Person { issuer: j.issuer, subject, email: claim(claims, "email"), email_verified: claim_bool(claims, "email_verified"), username: claim(claims, "preferred_username") }
+            let Some(a) = account_for(&mut conn, person, j.create_users, j.link_by_email)?.filter(|a| a.is_active) else {
+                return Ok(None)
+            }
+            let mut user = auth::user_of(&mut conn, a)?
+            user.permissions.extend(scopes(claims).map(|s| f"scope:{s}"))
+            Ok(Some(Bearer { user, credential: f"jwt:{subject}" }))
+        })
+    }
+}
+
+// The token's scopes: `scope` as space-separated text (RFC 8693, RFC 9068),
+// or `scp` as a list (Microsoft Entra).
+fn scopes(claims: json::Value) -> Vec<String> {
+    let text = claim(claims, "scope")
+    if text != "" {
+        return text.split(" ").filter(|s| s != "")
+    }
+    json::get(claims, "scp").and_then(|v| json::as_array(v)).unwrap_or(#[]).filter_map(|v| json::as_str(v))
+}
+
+/// The claims of `token`, verified as `[jwt]` says; `None` for a token that
+/// fails a check. An error means the site could not check it: the issuer's
+/// configuration or key set could not be read, and no copy was kept.
+pub fn verify_jwt(site: Frozen<Site>, token: String) -> Result<Option<json::Value>, errors::Error> {
+    let j = site.settings.jwt
+    let Some(header) = jwt::header(token).ok().and_then(|h| json::parse(h).ok()) else {
+        return Ok(None)
+    }
+    let alg = json::get(header, "alg").and_then(|v| json::as_str(v)).unwrap_or("")
+    if !j.algorithms.contains(alg) {
+        return Ok(None)
+    }
+    if j.secret != "" || j.public_key != "" {
+        let key = if j.secret != "" { j.secret } else { site.identity.map(|c| c.jwt_pem).unwrap_or("") }
+        // `jwt::verify` checks one audience, so each is tried in turn.
+        for audience in j.audiences {
+            if let Ok(claims) = jwt::verify(token, alg, key, j.leeway_secs, j.issuer, audience) {
+                return Ok(json::parse(claims).ok())
+            }
+        }
+        return Ok(None)
+    }
+    let Some(c) = site.identity else {
+        return Err(errors::new("jwt: the site has no identity cache"))
+    }
+    let url = if j.jwks_url != "" { j.jwks_url } else { c.discovered(j.issuer)?.jwks_uri }
+    let kid = json::get(header, "kid").and_then(|v| json::as_str(v)).unwrap_or("")
+    let keys = c.key_set(url).keys_for(kid)?
+    let expect = jwks::Expect { issuer: j.issuer, audiences: j.audiences, algorithms: j.algorithms, leeway_secs: j.leeway_secs }
+    Ok(keys.verify(token, expect).ok().and_then(|claims| json::parse(claims).ok()))
+}
+
+/// A provider as the sign-in page links to it.
+#[derive(Debug, PartialEq)]
+pub struct ProviderLink {
+    pub name: String
+    pub label: String
+    pub url: String
+}
+
+/// The links to sign in with each `[oidc]` provider, carrying `next`.
+pub fn provider_links(ctx: Ctx, next: String) -> Result<Vec<ProviderLink>, errors::Error> {
+    let mut out: Vec<ProviderLink> = #[]
+    let mut names = ctx.site.settings.oidc.keys().to_vec()
+    names.sort()
+    for name in names {
+        let p = resolved(name, ctx.site.settings.oidc[name])
+        let mut url = ctx.reverse("auth-oidc-login", [("provider", name)])?
+        if next != "" && is_local_path(next) {
+            url += "?next=" + url::query_escape(next)
+        }
+        out.push(ProviderLink { name, label: p.label, url })
+    }
+    Ok(out)
+}
+
+/// The settings of provider `name` with its preset filled in where the
+/// settings leave a value empty.
+pub fn resolved(name: String, p: OidcProvider) -> OidcProvider {
+    let preset = if p.preset != "" { p.preset } else { name }
+    let base = match preset {
+        "google" => OidcProvider { label: "Google", issuer: "https://accounts.google.com", scopes: #["openid", "email", "profile"] }
+        "gitlab" => OidcProvider { label: "GitLab", issuer: "https://gitlab.com", scopes: #["openid", "email", "profile"] }
+        "github" => OidcProvider {
+            label: "GitHub"
+            authorization_endpoint: "https://github.com/login/oauth/authorize"
+            token_endpoint: "https://github.com/login/oauth/access_token"
+            userinfo_endpoint: "https://api.github.com/user"
+            scopes: #["read:user", "user:email"]
+            token_auth: "client_secret_post"
+            subject_field: "id"
+            username_field: "login"
+        }
+        _ => OidcProvider { label: name, scopes: #["openid", "email", "profile"] }
+    }
+    let pick = |mine: String, theirs: String| if mine != "" { mine } else { theirs }
+    OidcProvider {
+        label: pick(p.label, base.label)
+        preset
+        issuer: pick(p.issuer, base.issuer)
+        client_id: p.client_id
+        client_secret: p.client_secret
+        scopes: if p.scopes.is_empty() { base.scopes } else { p.scopes }
+        authorization_endpoint: pick(p.authorization_endpoint, base.authorization_endpoint)
+        token_endpoint: pick(p.token_endpoint, base.token_endpoint)
+        userinfo_endpoint: pick(p.userinfo_endpoint, base.userinfo_endpoint)
+        token_auth: pick(p.token_auth, base.token_auth)
+        subject_field: pick(p.subject_field, pick(base.subject_field, "sub"))
+        email_field: pick(p.email_field, pick(base.email_field, "email"))
+        username_field: pick(p.username_field, pick(base.username_field, "preferred_username"))
+        create_users: p.create_users
+        link_by_email: p.link_by_email
+    }
+}
+
+// The endpoints of provider `p`: discovered from its issuer, with any the
+// settings give taking their place, or exactly those the settings give for a
+// plain OAuth 2.0 provider.
+fn endpoints(ctx: Ctx, p: OidcProvider) -> Result<oidc::Provider, errors::Error> {
+    let mut out = if p.issuer != "" && p.authorization_endpoint == "" {
+        let Some(c) = ctx.site.identity else {
+            return Err(errors::new("oidc: the site has no identity cache"))
+        }
+        c.discovered(p.issuer)?
+    } else {
+        oidc::Provider { issuer: p.issuer, jwks_uri: "" }
+    }
+    if p.authorization_endpoint != "" { out.authorization_endpoint = p.authorization_endpoint }
+    if p.token_endpoint != "" { out.token_endpoint = p.token_endpoint }
+    if p.userinfo_endpoint != "" { out.userinfo_endpoint = p.userinfo_endpoint }
+    if p.token_auth != "" { out.token_auth = p.token_auth }
+    if out.authorization_endpoint == "" || out.token_endpoint == "" {
+        return Err(errors::new("oidc: the provider needs an issuer, or authorization_endpoint and token_endpoint"))
+    }
+    Ok(out)
+}
+
+fn provider_named(ctx: Ctx) -> Result<(String, OidcProvider), HttpError> {
+    let name = ctx.param("provider").unwrap_or("")
+    match ctx.site.settings.oidc.get(name) {
+        Some(p) => Ok((name, resolved(name, p)))
+        None => Err(HttpError::not_found())
+    }
+}
+
+fn callback_url(ctx: Ctx, r: http::Request, name: String) -> Result<String, errors::Error> {
+    Ok(absolute(ctx, r, ctx.reverse("auth-oidc-callback", [("provider", name)])?))
+}
+
+/// Starts signing in with the provider in the URL: keeps a new state, nonce,
+/// and PKCE verifier in the session, and redirects to the provider.
+pub fn login_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let name, p = provider_named(ctx)?
+    let provider = endpoints(ctx, p)?
+    let pkce = oidc::pkce()?
+    let state = oidc::random_token()?
+    let nonce = if provider.issuer != "" { oidc::random_token()? } else { "" }
+    let next = r.query_pairs.iter().find(|(k, _)| k == "next").map(|(_, v)| v).unwrap_or("")
+    ctx.set_session(STATE_KEY, state)?
+    ctx.set_session(NONCE_KEY, nonce)?
+    ctx.set_session(VERIFIER_KEY, pkce.verifier)?
+    ctx.set_session(PROVIDER_KEY, name)?
+    ctx.set_session(NEXT_KEY, if is_local_path(next) { next } else { "" })?
+    let req = oidc::AuthRequest { client_id: p.client_id, redirect_uri: callback_url(ctx, r, name)?, scopes: p.scopes, state, nonce, code_challenge: pkce.challenge }
+    redirect(oidc::authorize_url(provider, req))
+}
+
+struct ErrorPage {
+    provider: String
+    message: String
+    login_url: String
+}
+
+fn refused(ctx: Ctx, label: String, message: String) -> Result<http::Response, HttpError> {
+    let login_url = ctx.site.settings.auth.login_url
+    render::<ErrorPage>(ctx, "auth/oidc_error.html", ErrorPage { provider: label, message, login_url }).map(|p| {
+        let mut out = p
+        out.status = 400
+        out
+    })
+}
+
+/// Where the provider sends the visitor back: checks the state, exchanges
+/// the code, reads who the person is, and signs in their account.
+pub fn callback_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    let name, p = provider_named(ctx)?
+    let param = |key: String| r.query_pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v).unwrap_or("")
+    let expected = ctx.session(STATE_KEY).unwrap_or("")
+    let nonce = ctx.session(NONCE_KEY).unwrap_or("")
+    let verifier = ctx.session(VERIFIER_KEY).unwrap_or("")
+    let started = ctx.session(PROVIDER_KEY).unwrap_or("")
+    let next = ctx.session(NEXT_KEY).unwrap_or("")
+    for key in [STATE_KEY, NONCE_KEY, VERIFIER_KEY, PROVIDER_KEY, NEXT_KEY] {
+        ctx.remove_session(key)?
+    }
+    if expected == "" || started != name || !subtle::constant_time_eq(param("state").bytes(), expected.bytes()) {
+        return refused(ctx, p.label, "This sign-in was not started here, or has expired. Try again.")
+    }
+    if param("error") != "" {
+        return refused(ctx, p.label, f"{p.label} did not sign you in ({param("error")}).")
+    }
+    let provider = endpoints(ctx, p)?
+    let client = oidc::Client { id: p.client_id, secret: p.client_secret }
+    let tokens = match oidc::exchange(provider, client, param("code"), callback_url(ctx, r, name)?, verifier) {
+        Ok(t) => t
+        Err(e) => {
+            eprintln(f"wings: oidc {name}: {e}")
+            return refused(ctx, p.label, f"{p.label} did not accept the sign-in. Try again.")
+        }
+    }
+    let person = match person_from(ctx, name, p, provider, tokens, nonce) {
+        Ok(person) => person
+        Err(e) => {
+            eprintln(f"wings: oidc {name}: {e}")
+            return refused(ctx, p.label, f"{p.label} did not say who you are. Try again.")
+        }
+    }
+    let mut conn = ctx.db()?
+    // Someone already signed in adds this provider to their account.
+    if let Some(me) = ctx.user() {
+        match linked_user(&mut conn, person.issuer, person.subject)? {
+            Some(a) if a.id != me.id => return refused(ctx, p.label, f"That {p.label} account is linked to another user.")
+            _ => link(&mut conn, me.id, person.issuer, person.subject)?
+        }
+        return redirect(if next != "" { next } else { ctx.site.settings.auth.redirect_url })
+    }
+    let Some(account) = account_for(&mut conn, person, p.create_users, p.link_by_email)?.filter(|a| a.is_active) else {
+        return refused(ctx, p.label, f"No account here is linked to that {p.label} account.")
+    }
+    auth::finish_sign_in(ctx, account, if next != "" { next } else { ctx.site.settings.auth.redirect_url })
+}
+
+// Who signed in: from the verified ID token of an OpenID Connect provider,
+// or from the userinfo endpoint of a plain OAuth 2.0 provider.
+fn person_from(ctx: Ctx, name: String, p: OidcProvider, provider: oidc::Provider, tokens: oidc::Tokens, nonce: String) -> Result<Person, errors::Error> {
+    if provider.issuer != "" {
+        let Some(c) = ctx.site.identity else {
+            return Err(errors::new("oidc: the site has no identity cache"))
+        }
+        let claims = oidc::verify_id_token(c.key_set(provider.jwks_uri), tokens.id_token, provider.issuer, p.client_id, nonce)?
+        return Ok(Person {
+            issuer: provider.issuer
+            subject: claim(claims, "sub")
+            email: claim(claims, "email").to_lowercase()
+            email_verified: claim_bool(claims, "email_verified")
+            username: claim(claims, "preferred_username")
+        })
+    }
+    let info = oidc::userinfo(provider, tokens.access_token)?
+    let subject = claim(info, p.subject_field)
+    if subject == "" {
+        return Err(errors::new(f"oidc: the userinfo response has no {p.subject_field}"))
+    }
+    // A plain OAuth 2.0 provider is known by its name, and its emails are
+    // not taken as verified.
+    Ok(Person { issuer: f"oauth2:{name}", subject, email: claim(info, p.email_field).to_lowercase(), username: claim(info, p.username_field) })
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::encoding::json
+        super::{clean_username, resolved, scopes}
+        crate::settings::OidcProvider
+    }
+
+    #[test]
+    fn a_preset_fills_what_the_settings_leave_empty() {
+        let g = resolved("github", OidcProvider { client_id: "app" })
+        assert_eq(g.label, "GitHub")
+        assert_eq(g.token_endpoint, "https://github.com/login/oauth/access_token")
+        assert_eq(g.subject_field, "id")
+        let custom = resolved("corp", OidcProvider { client_id: "app", issuer: "https://idp.corp", label: "Corp SSO" })
+        assert_eq(custom.label, "Corp SSO")
+        assert_eq(custom.scopes, #["openid", "email", "profile"])
+        assert_eq(custom.subject_field, "sub")
+        let renamed = resolved("work", OidcProvider { client_id: "app", preset: "google", scopes: #["openid"] })
+        assert_eq(renamed.issuer, "https://accounts.google.com")
+        assert_eq(renamed.scopes, #["openid"])
+    }
+
+    #[test]
+    fn scopes_come_from_scope_text_or_an_scp_list() {
+        assert_eq(scopes(json::parse("{\"scope\":\"notes.read  notes.write\"}").unwrap_or(json::Value::Null)), #["notes.read", "notes.write"])
+        assert_eq(scopes(json::parse("{\"scp\":[\"a\",\"b\"]}").unwrap_or(json::Value::Null)), #["a", "b"])
+        assert_eq(scopes(json::parse("{}").unwrap_or(json::Value::Null)), #[])
+    }
+
+    #[test]
+    fn a_username_keeps_only_plain_characters() {
+        assert_eq(clean_username("Ada Lovelace!"), "adalovelace")
+        assert_eq(clean_username("ada.l-ove_1"), "ada.l-ove_1")
+        assert_eq(clean_username("!!!"), "user")
+    }
+}

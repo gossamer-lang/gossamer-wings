@@ -49,8 +49,9 @@ fetch("/posts/", { method: "POST", headers: { "X-CSRF-Token": token }, body })
 ```
 
 A form that sends files carries the token as one of its fields. An API that
-agents or programs call with an API key needs no CSRF check: it is not reached
-with a browser's cookies.
+agents or programs call with a bearer token (`bearer_required()`) needs no
+CSRF check: a browser never adds an `Authorization` header by itself, and a
+token request ignores the session cookie.
 
 ## Cookies and Secrets
 
@@ -69,7 +70,18 @@ with a browser's cookies.
   name, with the counts kept in the database so every server sees them
   ([Users](auth.md#throttling)).
 - A password change ends every session that began before it.
-- Reset links and sign-in codes are stored as digests, work once, and expire.
+- Reset links, sign-in codes and recovery codes are stored as digests, work
+  once, and expire (recovery codes last until used).
+- Authenticator app secrets are stored encrypted with a key derived from
+  `[secret] key`, and each app code signs in once. Wrong second-factor codes
+  are limited per user, across sign-ins.
+- Signing in with another site checks a random state, a nonce and a PKCE
+  verifier, and the ID token's signature, issuer and audience. An account
+  there is linked by email only when `link_by_email` is set and the provider
+  verified the email.
+- Bearer JWTs must name the `[jwt]` issuer and one of its audiences, and are
+  checked only with the algorithms `[jwt] algorithms` lists; a key from a key
+  set verifies only its own algorithm, never an HMAC one.
 - `[auth] password_min_len` sets the shortest password (ten characters).
 
 ## Redirects

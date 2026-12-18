@@ -23,10 +23,12 @@ Every command, setting, template value, module, function and type. The
 | [`wings`](wings.md) | `App`, `Command`, `main`, and the functions that build and serve a site |
 | [`wings::urls`](urls.md) | Routes, patterns and the route table |
 | [`wings::views`](views.md) | `Ctx`, `HttpError`, `render`, `redirect`, `json` |
-| [`wings::policy`](policy.md) | `Policy` and `login_required` |
+| [`wings::policy`](policy.md) | `Policy`, `login_required` and `bearer_required` |
 | [`wings::settings`](settings-module.md) | The settings structs, `load` and `section` |
 | [`wings::db`](db.md) | The driver, connections and migrations |
-| [`wings::auth`](auth.md) | Users, groups, permissions, sign-in and API keys |
+| [`wings::auth`](auth.md) | Users, groups, permissions, sign-in, backends and API keys |
+| [`wings::identity`](identity.md) | Signing in with another site, and the `jwt` backend |
+| [`wings::two_factor`](two-factor.md) | Authenticator apps and recovery codes |
 | [`wings::admin`](admin.md) | The admin site, `Display` and `Action` |
 | [`wings::sessions`](sessions.md) | Session stores |
 | [`wings::cache`](cache.md) | Cached pages and values |

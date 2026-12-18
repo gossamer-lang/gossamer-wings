@@ -7,7 +7,7 @@ use {
     std::net::url
     std::sync::MutexCell
     web::{mcp, throttle}
-    crate::auth
+    crate::{auth, state, views}
     crate::urls::{AgentRoute, RESERVED_PREFIX, Urls, valid_tool_name}
     crate::views::{Ctx, HttpError, Site, State, User}
 }
@@ -79,8 +79,9 @@ fn ctx_for(site: Frozen<Site>, params: Vec<(String, String)>, user: Option<User>
 }
 
 /// The production endpoint for agents, at `[agents] url`: MCP over Streamable
-/// HTTP, accepting only API keys issued by `wings::auth` (`wings agent-key`),
-/// each limited to `[agents] calls_per_minute`.
+/// HTTP, accepting bearer tokens the site's backends accept (API keys from
+/// `wings agent-key`, and with the `jwt` backend, tokens from the identity
+/// provider), each limited to `[agents] calls_per_minute`.
 pub struct Endpoint {
     site: Frozen<Site>
     mcp: mcp::HttpHandler
@@ -90,37 +91,80 @@ pub struct Endpoint {
 /// The endpoint that serves `site`'s agent routes and tools.
 pub fn endpoint(site: Frozen<Site>) -> Endpoint {
     let server_for = |r: http::Request| -> Option<mcp::Server> {
-        let key = mcp::bearer(r)?
-        let found = auth::user_for_key(site, key).ok()?
-        let _, user = found?
-        Some(mcp::Server { name: "wings", version: crate::VERSION, tools: tools_for(site, Some(user)) })
+        let token = state::bearer_token(r)?
+        let found = auth::bearer_user(site, token).ok()??
+        Some(mcp::Server { name: "wings", version: crate::VERSION, tools: tools_for(site, Some(found.user)) })
     }
     Endpoint { site, mcp: mcp::http_handler(server_for), limits: throttle::Limiter { store: throttle::Memory::new(), window_ms: 60_000 } }
 }
 
+/// The path of the endpoint's OAuth 2.0 Protected Resource Metadata (RFC
+/// 9728), which MCP clients read to find the identity provider to get a
+/// token from: `/.well-known/oauth-protected-resource/agents/mcp`.
+pub fn metadata_path(site: Frozen<Site>) -> String {
+    "/.well-known/oauth-protected-resource" + site.settings.agents.url
+}
+
+// Whether the endpoint takes tokens from an identity provider, and so
+// publishes where to get one.
+fn uses_jwt(site: Frozen<Site>) -> bool {
+    site.settings.auth.backends.contains("jwt")
+}
+
 impl Endpoint {
-    /// The response to an agent's request: a 401 without a valid key, a 429
-    /// over the key's calls per minute, and the MCP reply otherwise.
+    /// The response to an agent's request: a 401 without a token the
+    /// backends accept, a 429 over the token's calls per minute, and the MCP
+    /// reply otherwise.
     pub fn serve(&self, r: http::Request) -> http::Response {
-        let unauthorized = http::Response::text(401, "unauthorized").with_header("WWW-Authenticate", "Bearer")
-        let Some(key) = mcp::bearer(r) else {
-            return unauthorized
+        let Some(token) = state::bearer_token(r) else {
+            return self.unauthorized(r, "")
         }
-        let key_id = match auth::user_for_key(self.site, key) {
-            Ok(Some((id, _))) => id
-            Ok(None) => return unauthorized
+        let credential = match auth::bearer_user(self.site, token) {
+            Ok(Some(found)) => found.credential
+            Ok(None) => return self.unauthorized(r, ", error=\"invalid_token\"")
             Err(e) => {
                 eprintln(f"wings: agents: {e}")
                 return http::Response::text(500, "internal server error")
             }
         }
-        let rules = #[throttle::Rule { key: f"agent-key:{key_id}", max: self.site.settings.agents.calls_per_minute }]
+        let rules = #[throttle::Rule { key: f"agent:{credential}", max: self.site.settings.agents.calls_per_minute }]
         let now = time::now()
         if self.limits.blocked(rules, now).unwrap_or(false) {
             return http::Response::text(429, "too many calls").with_header("Retry-After", "60")
         }
         let _ = self.limits.record(rules, now)
         self.mcp.serve(r)
+    }
+
+    /// The Protected Resource Metadata (RFC 9728) for the endpoint: its URL
+    /// and the `[jwt]` issuer that grants tokens for it. A 404 unless the
+    /// `jwt` backend is on.
+    pub fn metadata(&self, r: http::Request) -> http::Response {
+        if !uses_jwt(self.site) {
+            return http::Response::text(404, "not found")
+        }
+        let body = object(#[
+            ("resource", json::Value::String(self.resource(r)))
+            ("authorization_servers", json::Value::Array(#[json::Value::String(self.site.settings.jwt.issuer)]))
+            ("bearer_methods_supported", json::Value::Array(#[json::Value::String("header")]))
+        ])
+        http::Response::json(200, json::encode(body).unwrap_or("{}"))
+    }
+
+    // The endpoint's absolute URL, the resource its tokens are for.
+    fn resource(&self, r: http::Request) -> String {
+        views::absolute(Ctx { site: self.site, params: #[] }, r, self.site.settings.agents.url)
+    }
+
+    // A 401 asking for a bearer token; with the `jwt` backend, it names the
+    // metadata, where an MCP client finds the identity provider.
+    fn unauthorized(&self, r: http::Request, error: String) -> http::Response {
+        let mut challenge = "Bearer realm=\"wings\"" + error
+        if uses_jwt(self.site) {
+            let at = views::absolute(Ctx { site: self.site, params: #[] }, r, metadata_path(self.site))
+            challenge += f", resource_metadata=\"{at}\""
+        }
+        http::Response::text(401, "unauthorized").with_header("WWW-Authenticate", challenge)
     }
 }
 

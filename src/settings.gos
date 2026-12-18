@@ -86,7 +86,8 @@ pub struct Csrf {
     pub trusted_origins: Vec<String> = #[]
 }
 
-/// `[auth]`: the sign-in pages, and how long a password reset link lasts.
+/// `[auth]`: the sign-in pages, how long a password reset link lasts, and
+/// the backends that recognise users.
 #[derive(Debug, PartialEq)]
 pub struct Auth {
     /// Where a visitor who is not signed in is sent by a route that requires a
@@ -96,6 +97,79 @@ pub struct Auth {
     pub redirect_url: String = "/"
     pub reset_ttl_secs: i64 = 3600
     pub password_min_len: i64 = 10
+    /// The backends that recognise users, tried in this order: `password`
+    /// (the sign-in form), `api_key` (`Authorization: Bearer wk_...`), `jwt`
+    /// (bearer tokens checked as `[jwt]` says), and any an app adds.
+    pub backends: Vec<String> = #["password", "api_key"]
+    /// The name authenticator apps show for the site; "" uses the site's
+    /// host.
+    pub totp_issuer: String = ""
+}
+
+/// `[jwt]`: bearer tokens from an identity provider, accepted when `[auth]
+/// backends` lists `jwt`. A token's issuer and subject name a user who
+/// signed in with that provider (see `[oidc]`), or one `create_users` makes.
+#[derive(Debug, PartialEq)]
+pub struct Jwt {
+    /// The `iss` every token must carry.
+    pub issuer: String = ""
+    /// A token's `aud` must contain one of these.
+    pub audiences: Vec<String> = #[]
+    /// The signing algorithms accepted. With `secret`, list `HS256`,
+    /// `HS384`, or `HS512` instead.
+    pub algorithms: Vec<String> = #["RS256", "RS384", "RS512", "ES256", "EdDSA"]
+    /// Where the issuer publishes its keys; if empty, read from the issuer's
+    /// OpenID configuration. Not used with `public_key` or `secret`.
+    pub jwks_url: String = ""
+    /// A PEM file with the one public key tokens are signed with, instead of
+    /// a key set.
+    pub public_key: String = ""
+    /// A shared secret for HS256 / HS384 / HS512 tokens, instead of public
+    /// keys. Set it with `GOSWINGS_JWT_SECRET` rather than in the file.
+    pub secret: String = ""
+    /// Clock difference allowed on `exp` and `nbf`, in seconds.
+    pub leeway_secs: i64 = 60
+    /// Create a user for a subject the site has not seen.
+    pub create_users: bool = false
+    /// Link a subject the site has not seen to the user with the token's
+    /// email, when the token says the provider verified it
+    /// (`email_verified`).
+    pub link_by_email: bool = false
+}
+
+/// One `[oidc.<name>]` table: a provider users can sign in with. The name
+/// is the URL segment (`/accounts/oidc/google/login/`), and a name that is a
+/// preset (`google`, `github`, `gitlab`) fills in the provider's endpoints.
+#[derive(Debug, PartialEq)]
+pub struct OidcProvider {
+    /// The label on the sign-in button; "" uses the preset's or the table's
+    /// name.
+    pub label: String = ""
+    /// The preset to start from; "" uses the table's name when it is one.
+    pub preset: String = ""
+    /// The OpenID Connect issuer, whose endpoints are discovered. Leave it
+    /// empty for a plain OAuth 2.0 provider and give the endpoints.
+    pub issuer: String = ""
+    pub client_id: String = ""
+    /// Set with `GOSWINGS_OIDC_<NAME>_CLIENT_SECRET` rather than in the file.
+    pub client_secret: String = ""
+    pub scopes: Vec<String> = #[]
+    pub authorization_endpoint: String = ""
+    pub token_endpoint: String = ""
+    pub userinfo_endpoint: String = ""
+    /// `client_secret_basic` or `client_secret_post`; "" for the preset's
+    /// or the discovered choice.
+    pub token_auth: String = ""
+    /// The userinfo fields with the user's id, email, and preferred
+    /// username, for a provider without ID tokens.
+    pub subject_field: String = ""
+    pub email_field: String = ""
+    pub username_field: String = ""
+    /// Create an account for someone the site has not seen.
+    pub create_users: bool = true
+    /// Link a new sign-in to the account with the same email, when the
+    /// provider says it verified the email.
+    pub link_by_email: bool = false
 }
 
 /// `[mail]`: how the site sends email.
@@ -201,6 +275,10 @@ pub struct Settings {
     pub sessions: Sessions = Sessions {}
     pub csrf: Csrf = Csrf {}
     pub auth: Auth = Auth {}
+    pub jwt: Jwt = Jwt {}
+    /// The OpenID Connect and OAuth 2.0 providers users can sign in with, by
+    /// name.
+    pub oidc: Map<String, OidcProvider> = {}
     pub mail: Mail = Mail {}
     pub agents: Agents = Agents {}
     pub i18n: I18n = I18n {}
@@ -244,6 +322,18 @@ pub fn parse(text: String, vars: Map<String, String>) -> Result<Settings, errors
     if !#["folder", "database"].contains(settings.media.store) {
         return Err(errors::new(f"settings.toml: [media] store is `{settings.media.store}`; it is folder or database"))
     }
+    check_jwt(settings)?
+    for (name, p) in settings.oidc {
+        if name == "" || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+            return Err(errors::new(f"settings.toml: [oidc.{name}]: a provider's name may hold only lowercase letters, digits, and -"))
+        }
+        if p.client_id == "" {
+            return Err(errors::new(f"settings.toml: [oidc.{name}] client_id is required"))
+        }
+        if !#["", "client_secret_basic", "client_secret_post"].contains(p.token_auth) {
+            return Err(errors::new(f"settings.toml: [oidc.{name}] token_auth is `{p.token_auth}`; it is client_secret_basic or client_secret_post"))
+        }
+    }
     if let Err(e) = time::Location::lookup(settings.time.zone) {
         return Err(errors::wrap(e, f"settings.toml: [time] zone `{settings.time.zone}` is no time zone this machine knows"))
     }
@@ -257,13 +347,60 @@ pub fn parse(text: String, vars: Map<String, String>) -> Result<Settings, errors
     Ok(settings)
 }
 
+// The `[jwt]` settings make sense together when `[auth] backends` lists
+// `jwt`: an issuer, an audience, and HMAC algorithms exactly when a secret
+// signs the tokens.
+fn check_jwt(settings: Settings) -> Result<(), errors::Error> {
+    if !settings.auth.backends.contains("jwt") {
+        return Ok(())
+    }
+    let j = settings.jwt
+    if j.issuer == "" {
+        return Err(errors::new("settings.toml: [auth] backends lists jwt, so [jwt] issuer is required"))
+    }
+    if j.audiences.is_empty() {
+        return Err(errors::new("settings.toml: [jwt] audiences is required: without it, a token the issuer made for any other service would be accepted"))
+    }
+    if j.algorithms.is_empty() {
+        return Err(errors::new("settings.toml: [jwt] algorithms is empty"))
+    }
+    let hmac = j.algorithms.filter(|a| a.starts_with("HS"))
+    if j.secret != "" && hmac.len() != j.algorithms.len() {
+        return Err(errors::new("settings.toml: [jwt] secret signs HS256, HS384, or HS512 tokens; list only those in algorithms"))
+    }
+    if j.secret == "" && !hmac.is_empty() {
+        return Err(errors::new(f"settings.toml: [jwt] algorithms lists {hmac.join(", ")}, which needs [jwt] secret"))
+    }
+    if j.secret != "" && j.secret.byte_len() < 32 {
+        return Err(errors::new("settings.toml: [jwt] secret must be at least 32 bytes"))
+    }
+    if j.secret != "" && j.public_key != "" {
+        return Err(errors::new("settings.toml: [jwt] sets both secret and public_key; tokens are checked with one of them"))
+    }
+    Ok(())
+}
+
 /// `doc` with the key `section_key` (`server_addr`) set to `value`, parsed as
-/// the key's existing type, or as text for a key not in the file.
+/// the key's existing type, or as text for a key not in the file. A section
+/// of named tables reaches into the table whose name comes next:
+/// `oidc_google_client_secret` sets `[oidc.google] client_secret`.
 fn apply(doc: json::Value, defaults: json::Value, section_key: String, value: String) -> Result<json::Value, errors::Error> {
     let Some((section, key)) = section_key.split_once("_") else {
         return Ok(doc)
     }
     let mut table = json::get(doc, section).unwrap_or(json::Value::object())
+    for (name, sub) in json::entries(table).unwrap_or(#[]) {
+        if json::keys(sub).is_some() && let Some(rest) = key.strip_prefix(name + "_") {
+            let mut sub_defaults = json::Value::object()
+            if section == "oidc" {
+                json::set(&mut sub_defaults, name, json::to_value::<OidcProvider>(OidcProvider {})?)
+            }
+            let inner = apply(table, sub_defaults, f"{name}_{rest}", value)?
+            let mut out = doc
+            json::set(&mut out, section, inner)
+            return Ok(out)
+        }
+    }
     let name = f"{ENV_PREFIX}{section_key.to_uppercase()}"
     // A key's type comes from the file, or from the key's default if the file
     // does not set it.
@@ -308,6 +445,39 @@ pub fn reference() -> String {
             out += f"| `[{section}] {key}` | `{shown}` | `{ENV_PREFIX}{section.to_uppercase()}_{key.to_uppercase()}` |\n"
         }
     }
+    if let Ok(provider) = json::to_value::<OidcProvider>(OidcProvider {}) {
+        for (key, value) in json::entries(provider).unwrap_or(#[]) {
+            let shown = json::encode(value).unwrap_or("")
+            out += f"| `[oidc.<name>] {key}` | `{shown}` | `{ENV_PREFIX}OIDC_<NAME>_{key.to_uppercase()}` |\n"
+        }
+    }
+    out
+}
+
+/// `text` as a TOML basic string, quoted, with backslashes, quotes and
+/// control characters escaped, so a Windows path such as `C:\Users` can be
+/// written into `settings.toml` or `project.toml`.
+pub fn toml_string(text: String) -> String {
+    let mut out = String::with_capacity(text.byte_len() + 2)
+    out += "\""
+    for c in text {
+        match c {
+            '\\' => out += "\\\\"
+            '"' => out += "\\\""
+            '\n' => out += "\\n"
+            '\r' => out += "\\r"
+            '\t' => out += "\\t"
+            _ => {
+                let code = c as u32
+                if code < 0x20 || code == 0x7f {
+                    out += f"\\u{code:04x}"
+                } else {
+                    out += c.to_string()
+                }
+            }
+        }
+    }
+    out += "\""
     out
 }
 
@@ -351,6 +521,35 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_table_takes_its_secret_from_the_environment() -> Result<(), errors::Error> {
+        let file = "[oidc.google]\nclient_id = \"app\"\n[oidc.my-idp]\nclient_id = \"x\"\nissuer = \"https://idp.test\"\n"
+        let vars = { "GOSWINGS_OIDC_GOOGLE_CLIENT_SECRET": "s3cret", "GOSWINGS_OIDC_GOOGLE_CREATE_USERS": "false" }
+        let s = parse(file, vars)?
+        assert_eq(s.oidc["google"].client_id, "app")
+        assert_eq(s.oidc["google"].client_secret, "s3cret")
+        assert(!s.oidc["google"].create_users)
+        assert(s.oidc["my-idp"].create_users)
+        assert(parse("[oidc.google]\nissuer = \"x\"\n", {}).is_err_and(|e| e.message().contains("client_id")))
+        assert(parse("[oidc.Google]\nclient_id = \"x\"\n", {}).is_err())
+        Ok(())
+    }
+
+    #[test]
+    fn jwt_settings_must_fit_together_once_the_backend_is_listed() -> Result<(), errors::Error> {
+        let on = "[auth]\nbackends = [\"jwt\"]\n[jwt]\n"
+        assert(parse(on + "audiences = [\"api\"]\n", {}).is_err_and(|e| e.message().contains("issuer")))
+        assert(parse(on + "issuer = \"https://idp.test/\"\n", {}).is_err_and(|e| e.message().contains("audiences")))
+        let full = on + "issuer = \"https://idp.test/\"\naudiences = [\"api\"]\n"
+        assert_eq(parse(full, {})?.jwt.algorithms, #["RS256", "RS384", "RS512", "ES256", "EdDSA"])
+        let secret = { "GOSWINGS_JWT_SECRET": "0123456789abcdef0123456789abcdef" }
+        assert(parse(full, secret).is_err_and(|e| e.message().contains("HS256")))
+        assert_eq(parse(full + "algorithms = [\"HS256\"]\n", secret)?.jwt.secret, "0123456789abcdef0123456789abcdef")
+        assert(parse(full + "algorithms = [\"HS256\"]\n", {}).is_err_and(|e| e.message().contains("secret")))
+        assert(parse("[jwt]\nissuer = \"\"\n", {}).is_ok(), "the section is ignored unless the backend is listed")
+        Ok(())
+    }
+
+    #[test]
     fn middleware_is_off_unless_listed() -> Result<(), errors::Error> {
         assert_eq(parse("", {})?.server.middleware, #[])
         let s = parse("[server]\nmiddleware = [\"request_id\", \"security_headers\"]\n", {})?
@@ -387,5 +586,14 @@ mod tests {
         assert(text.contains("| `[database] driver` | `\"terndb\"` | `GOSWINGS_DATABASE_DRIVER` |"), text)
         assert(text.contains("`[static] url`"), text)
         assert(!text.contains("raw"), text)
+    }
+
+    #[test]
+    fn a_toml_string_reads_back_as_the_text_it_quotes() -> Result<(), errors::Error> {
+        for text in #["C:\\Users\\RUNNER~1\\Temp", "a \"quoted\" name", "tab\tand\nline", "bell\u{7}", ""] {
+            let doc = toml::parse(f"dir = {super::toml_string(text)}\n")?
+            assert_eq(json::as_str(json::get(doc, "dir").unwrap_or(json::Value::Null)), Some(text))
+        }
+        Ok(())
     }
 }

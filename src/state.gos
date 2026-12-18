@@ -18,10 +18,24 @@ use {
 /// visitor who is not signed in.
 pub fn open(site: Frozen<Site>, plan: RoutePlan, r: http::Request) -> Result<MutexCell<State>, http::Response> {
     let mut st = State {}
-    if plan.session {
+    let token = if plan.bearer { bearer_token(r) } else { None }
+    if let Some(t) = token {
+        match auth::bearer_user(site, t) {
+            Ok(Some(found)) => {
+                st.user = Some(found.user)
+                st.bearer = true
+            }
+            Ok(None) => return Err(unauthorized(site, r, ", error=\"invalid_token\""))
+            Err(e) => {
+                eprintln(f"wings: checking a bearer token: {e}")
+                return Err(failed(site, r, e))
+            }
+        }
+    }
+    if plan.session && token.is_none() {
         load_session(site, r, &mut st).map_err(|e| failed(site, r, e))?
     }
-    if plan.csrf {
+    if plan.csrf && token.is_none() {
         let config = csrf_config(site)
         if let Err(e) = csrf::check(r, csrf::RouteAuth::CookieSession, config) {
             return Err(error_page(site, r, HttpError { status: 403, message: f"{e}" }))
@@ -36,6 +50,9 @@ pub fn open(site: Frozen<Site>, plan: RoutePlan, r: http::Request) -> Result<Mut
     }
     if let Some(login) = plan.login {
         let Some(user) = st.user else {
+            if !plan.session {
+                return Err(unauthorized(site, r, ""))
+            }
             let next = if r.query == "" { r.path } else { f"{r.path}?{r.query}" }
             let target = f"{site.settings.auth.login_url}?next={url::query_escape(next)}"
             return Err(http::Response::text(303, "").with_header("Location", target))
@@ -55,7 +72,8 @@ pub fn close(site: Frozen<Site>, r: http::Request, state: MutexCell<State>, resp
     if st.csrf_issued {
         out = csrf::attach_cookie(out, st.csrf_token, csrf_config(site))
     }
-    if !st.session_changed && !st.session_ended {
+    // A request signed with a bearer token has no session to save.
+    if st.bearer || (!st.session_changed && !st.session_ended) {
         return out
     }
     match save_session(site, st, out) {
@@ -146,6 +164,22 @@ pub fn cookie_value(r: http::Request, name: String) -> String {
         }
     }
     found
+}
+
+/// The token of an `Authorization: Bearer` header (the scheme in any
+/// case); `None` without one.
+pub fn bearer_token(r: http::Request) -> Option<String> {
+    let value = r.headers.iter().find(|(k, _)| k.to_lowercase() == "authorization").map(|(_, v)| v)?
+    let scheme, token = value.trim().split_once(" ")?
+    let t = token.trim()
+    if scheme.to_lowercase() == "bearer" && t != "" { Some(t) } else { None }
+}
+
+// A 401 asking for a bearer token; `error` adds the RFC 6750 error
+// attribute for a token that was sent and refused.
+fn unauthorized(site: Frozen<Site>, r: http::Request, error: String) -> http::Response {
+    error_page(site, r, HttpError { status: 401, message: "a valid bearer token is required" })
+        .with_header("WWW-Authenticate", f"Bearer realm=\"wings\"{error}")
 }
 
 fn failed(site: Frozen<Site>, r: http::Request, e: errors::Error) -> http::Response {

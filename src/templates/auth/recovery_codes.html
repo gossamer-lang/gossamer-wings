@@ -1,0 +1,8 @@
+{{/* extends "auth/base.html" */}}
+{{define "title"}}Recovery codes{{end}}
+{{define "content"}}
+<h1>Recovery codes</h1>
+<p>Your authenticator app is on. Keep these codes somewhere safe: each one signs you in once if you lose your phone. They are shown only now.</p>
+<ul class="codes">{{range .codes}}<li><code>{{.}}</code></li>{{end}}</ul>
+<p class="note"><a href="{{.settings_url}}">Done</a></p>
+{{end}}

@@ -1,0 +1,7 @@
+{{/* extends "auth/base.html" */}}
+{{define "title"}}Sign-in with {{.provider}} failed{{end}}
+{{define "content"}}
+<h1>Sign-in with {{.provider}} failed</h1>
+<p class="error">{{.message}}</p>
+<p class="note"><a href="{{.login_url}}">Back to sign in</a></p>
+{{end}}

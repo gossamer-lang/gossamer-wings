@@ -1,0 +1,242 @@
+// Signing in with another site (OpenID Connect) and bearer JWTs, against a
+// small identity provider served on a local port.
+
+use {
+    std::{errors, fs, http, time}
+    std::encoding::{base64, json}
+    std::net::url
+    std::sync::MutexCell
+    web::{jwt, oidc}
+    wings
+    wings::{auth, identity, settings, test}
+    wings::policy::bearer_required
+    wings::urls::get
+    wings::views::{Ctx, HttpError, text}
+}
+
+const PASSWORD: String = "correct horse battery"
+
+// An Ed25519 key pair (RFC 8037 appendix A): the identity provider signs
+// with the private half and publishes the public half.
+const PRIVATE_PEM: String = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g\n-----END PRIVATE KEY-----\n"
+const PUBLIC_PEM: String = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n"
+const KEY_SET: String = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k1\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}]}"
+
+const CLIENT_ID: String = "wings-app"
+const CLIENT_SECRET: String = "client secret"
+const CALLBACK: String = "http://testserver/accounts/oidc/idp/callback/"
+
+fn whoami(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+    match ctx.user() {
+        Some(u) => text(200, u.username)
+        None => text(200, "nobody")
+    }
+}
+
+fn api() -> wings::App {
+    wings::App {
+        name: "api"
+        urls: #[
+            get("whoami/", whoami, name: "whoami", policy: wings::policy::Policy { session: Some(true) })
+            get("api/me/", whoami, name: "api-me", policy: bearer_required())
+            get("api/notes/", whoami, name: "api-notes", policy: bearer_required(permission: "scope:notes.read"))
+        ]
+    }
+}
+
+// A token signed by the provider's key with the given claims.
+fn token(claims: String) -> Result<String, errors::Error> {
+    jwt::sign_eddsa(claims, PRIVATE_PEM)
+}
+
+// What the provider expects of the next code exchange, and whom it names.
+struct Expected {
+    challenge: String = ""
+    nonce: String = ""
+    subject: String = "idp-user-1"
+    email: String = "ada@example.com"
+    username: String = "ada.l"
+}
+
+// An OpenID Connect provider: discovery, its key set, and a token endpoint
+// that checks the client's secret, the redirect URI, and the PKCE verifier.
+struct Provider {
+    base: String
+    expected: MutexCell<Expected>
+}
+
+impl http::Handler for Provider {
+    fn serve(&self, r: http::Request) -> http::Response {
+        match r.path {
+            "/.well-known/openid-configuration" => {
+                let doc = f"{{\"issuer\":\"{self.base}\",\"authorization_endpoint\":\"{self.base}/authorize\",\"token_endpoint\":\"{self.base}/token\",\"jwks_uri\":\"{self.base}/jwks\"}}"
+                http::Response::json(200, doc)
+            }
+            "/jwks" => http::Response::json(200, KEY_SET).with_header("Cache-Control", "max-age=600")
+            "/token" => self.token(r)
+            _ => http::Response::text(404, "not found")
+        }
+    }
+}
+
+impl Provider {
+    fn token(&self, r: http::Request) -> http::Response {
+        let mut form: Map<String, String> = {}
+        for pair in r.body.split("&") {
+            let k, v = pair.split_once("=").unwrap_or((pair, ""))
+            form[url::query_unescape(k)] = url::query_unescape(v)
+        }
+        let basic = "Basic " + base64::encode(f"{url::query_escape(CLIENT_ID)}:{url::query_escape(CLIENT_SECRET)}".bytes())
+        let auth = r.headers.iter().find(|(k, _)| k.to_lowercase() == "authorization").map(|(_, v)| v).unwrap_or("")
+        let e = self.expected.get()
+        let ok = auth == basic && form.get("code") == Some("good-code") && form.get("redirect_uri") == Some(CALLBACK) &&
+            form.get("grant_type") == Some("authorization_code") && oidc::pkce_challenge(form.get("code_verifier").unwrap_or("")) == e.challenge
+        if !ok {
+            return http::Response::json(400, "{\"error\":\"invalid_grant\"}")
+        }
+        let exp = time::now() / 1000 + 300
+        let id_token = token(f"{{\"iss\":\"{self.base}\",\"aud\":\"{CLIENT_ID}\",\"sub\":\"{e.subject}\",\"nonce\":\"{e.nonce}\",\"email\":\"{e.email}\",\"email_verified\":true,\"preferred_username\":\"{e.username}\",\"exp\":{exp}}}").unwrap_or("")
+        http::Response::json(200, f"{{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"id_token\":\"{id_token}\"}}")
+    }
+}
+
+// The value of `name` in the query of `link`.
+fn query_value(link: String, name: String) -> String {
+    let query = link.split_once("?").map(|(_, q)| q).unwrap_or("")
+    for pair in query.split("&") {
+        if let Some((k, v)) = pair.split_once("=") && k == name {
+            return url::query_unescape(v)
+        }
+    }
+    ""
+}
+
+// Starts a sign-in with the provider and tells it what the redirect carried.
+fn start(c: &mut test::Client, p: Provider) -> String {
+    let to = test::location(c.get("/accounts/oidc/idp/login/?next=/whoami/"))
+    let _ = p.expected.update(|mut e| {
+        e.challenge = query_value(to, "code_challenge")
+        e.nonce = query_value(to, "nonce")
+        e
+    })
+    to
+}
+
+fn serve_provider(server: http::Server, p: Provider) -> Result<(), errors::Error> {
+    server.serve(p)
+}
+
+#[test]
+fn a_provider_signs_in_its_user_and_its_tokens_name_them_after() -> Result<(), errors::Error> {
+    let server = http::Server::new()
+    server.listen("127.0.0.1:0")?
+    let base = f"http://{server.addr()}"
+    let p = Provider { base, expected: MutexCell::new(Expected {}) }
+    let mut outcome: Result<(), errors::Error> = Ok(())
+    cohort {
+        let serving = spawn(|| serve_provider(server, p))
+        outcome = provider_flow(base, p)
+        server.shutdown(1000)
+        let _ = serving.join()
+    }?
+    outcome
+}
+
+fn provider_flow(base: String, p: Provider) -> Result<(), errors::Error> {
+    let settings = f"[auth]\nbackends = [\"password\", \"api_key\", \"jwt\"]\n[jwt]\nissuer = \"{base}\"\naudiences = [\"notes-api\"]\n[oidc.idp]\nlabel = \"Test IdP\"\nissuer = \"{base}\"\nclient_id = \"{CLIENT_ID}\"\nclient_secret = \"{CLIENT_SECRET}\"\nlink_by_email = true\n"
+    let mut c = test::client(#[auth::app(), api()], settings)?
+    let mut db = c.db()?
+    auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    let login = c.get("/accounts/login/")
+    assert(login.body.contains("href=\"/accounts/oidc/idp/login/\"") && login.body.contains("Test IdP"), login.body)
+
+    let to = start(&mut c, p)
+    assert(to.starts_with(f"{base}/authorize?response_type=code&client_id={CLIENT_ID}&redirect_uri="), to)
+    assert_eq(query_value(to, "redirect_uri"), CALLBACK)
+    assert_eq(query_value(to, "code_challenge_method"), "S256")
+    let state = query_value(to, "state")
+    let forged = c.get(f"/accounts/oidc/idp/callback/?code=good-code&state=forged")
+    assert_eq(forged.status, 400, "a callback with another state is refused")
+    assert(forged.body.contains("not started here"), forged.body)
+
+    let to3 = start(&mut c, p)
+    let back = c.get(f"/accounts/oidc/idp/callback/?code=good-code&state={query_value(to3, "state")}")
+    assert_eq(back.status, 303, back.body)
+    assert_eq(test::location(back), "/whoami/")
+    assert_eq(c.get("/whoami/").body, "ada", "the verified email links the provider's account to ada")
+    assert(state != query_value(to3, "state"), "each sign-in has its own state")
+
+    // The provider's tokens now name ada, through the identity the sign-in
+    // linked; the key set comes from the provider's discovery document.
+    let exp = time::now() / 1000 + 300
+    let access = token(f"{{\"iss\":\"{base}\",\"aud\":\"notes-api\",\"sub\":\"idp-user-1\",\"scope\":\"notes.read\",\"exp\":{exp}}}")?
+    assert_eq(c.get_with("/api/me/", #[("Authorization", f"Bearer {access}")]).body, "ada")
+    assert_eq(c.get_with("/api/notes/", #[("Authorization", f"Bearer {access}")]).body, "ada", "the token's scope is a permission")
+    let other_api = token(f"{{\"iss\":\"{base}\",\"aud\":\"billing\",\"sub\":\"idp-user-1\",\"exp\":{exp}}}")?
+    assert_eq(c.get_with("/api/me/", #[("Authorization", f"Bearer {other_api}")]).status, 401)
+    let stranger = token(f"{{\"iss\":\"{base}\",\"aud\":\"notes-api\",\"sub\":\"someone-else\",\"exp\":{exp}}}")?
+    assert_eq(c.get_with("/api/me/", #[("Authorization", f"Bearer {stranger}")]).status, 401, "create_users is off for [jwt]")
+
+    // Someone the site has not seen gets a new account.
+    c.post("/accounts/logout/", #[])
+    let _ = p.expected.update(|mut e| {
+        e.subject = "idp-user-2"
+        e.email = "lin@example.com"
+        e.username = "Lin"
+        e
+    })
+    let to4 = start(&mut c, p)
+    let new = c.get(f"/accounts/oidc/idp/callback/?code=good-code&state={query_value(to4, "state")}")
+    assert_eq(new.status, 303, new.body)
+    assert_eq(c.get("/whoami/").body, "lin", "the new account takes the preferred username")
+    assert(identity::linked_user(&mut db, base, "idp-user-2")?.is_some_and(|a| a.email == "lin@example.com"))
+    Ok(())
+}
+
+#[test]
+fn a_jwt_from_a_public_key_or_a_secret_names_a_linked_user() -> Result<(), errors::Error> {
+    let dir = fs::TempDir::new("wings-jwt")?
+    let key_file = dir.path() + "/idp.pem"
+    fs::write(key_file, PUBLIC_PEM.bytes())?
+    let settings = f"[auth]\nbackends = [\"jwt\"]\n[jwt]\nissuer = \"https://idp.test/\"\naudiences = [\"notes-api\"]\nalgorithms = [\"EdDSA\"]\npublic_key = {settings::toml_string(key_file)}\ncreate_users = true\n"
+    let mut c = test::client(#[auth::app(), api()], settings)?
+    let mut db = c.db()?
+    let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    identity::link(&mut db, ada, "https://idp.test/", "u-1")?
+    let exp = time::now() / 1000 + 300
+    let good = token(f"{{\"iss\":\"https://idp.test/\",\"aud\":\"notes-api\",\"sub\":\"u-1\",\"exp\":{exp}}}")?
+    assert_eq(c.get_with("/api/me/", #[("Authorization", f"Bearer {good}")]).body, "ada")
+    assert_eq(c.get_with("/api/notes/", #[("Authorization", f"Bearer {good}")]).status, 403, "no scope, no permission")
+    let expired = token("{\"iss\":\"https://idp.test/\",\"aud\":\"notes-api\",\"sub\":\"u-1\",\"exp\":1000}")?
+    assert_eq(c.get_with("/api/me/", #[("Authorization", f"Bearer {expired}")]).status, 401)
+    let grace = token(f"{{\"iss\":\"https://idp.test/\",\"aud\":\"notes-api\",\"sub\":\"u-2\",\"preferred_username\":\"grace\",\"exp\":{exp}}}")?
+    assert_eq(c.get_with("/api/me/", #[("Authorization", f"Bearer {grace}")]).body, "grace", "create_users makes an account")
+    assert(auth::authenticate(&mut db, "grace", "")?.is_none(), "an account made for a token has no password")
+
+    let secret = "0123456789abcdef0123456789abcdef"
+    let hs = f"[auth]\nbackends = [\"jwt\"]\n[jwt]\nissuer = \"https://idp.test/\"\naudiences = [\"a\", \"notes-api\"]\nalgorithms = [\"HS256\"]\nsecret = \"{secret}\"\n"
+    let mut h = test::client(#[auth::app(), api()], hs)?
+    let mut hdb = h.db()?
+    let bob = auth::create_user(&mut hdb, "bob", "", PASSWORD)?
+    identity::link(&mut hdb, bob, "https://idp.test/", "u-9")?
+    let signed = jwt::sign_hs("HS256", f"{{\"iss\":\"https://idp.test/\",\"aud\":\"notes-api\",\"sub\":\"u-9\",\"exp\":{exp}}}", secret.bytes())?
+    assert_eq(h.get_with("/api/me/", #[("Authorization", f"Bearer {signed}")]).body, "bob", "the second audience matches")
+    assert_eq(h.get_with("/api/me/", #[("Authorization", f"Bearer {good}")]).status, 401, "an EdDSA token is not an HS256 token")
+    Ok(())
+}
+
+#[test]
+fn the_agent_endpoint_names_its_identity_provider() -> Result<(), errors::Error> {
+    let settings = "[agents]\nenabled = true\n[auth]\nbackends = [\"api_key\", \"jwt\"]\n[jwt]\nissuer = \"https://idp.test/\"\naudiences = [\"http://testserver/agents/mcp\"]\njwks_url = \"https://idp.test/jwks\"\n"
+    let mut c = test::client(#[auth::app(), api()], settings)?
+    let meta = c.get("/.well-known/oauth-protected-resource/agents/mcp")
+    assert_eq(meta.status, 200, meta.body)
+    let doc = json::parse(meta.body)?
+    assert_eq(json::get(doc, "resource").and_then(|v| json::as_str(v)), Some("http://testserver/agents/mcp"))
+    assert(meta.body.contains("\"authorization_servers\":[\"https://idp.test/\"]"), meta.body)
+    let call = http::Request { method: "POST", path: "/agents/mcp", query: "", headers: #[("Host", test::HOST), ("Content-Type", "application/json")], body: "{}" }
+    let refused = c.request(call)
+    assert_eq(refused.status, 401)
+    assert(test::header(refused, "WWW-Authenticate").contains("resource_metadata=\"http://testserver/.well-known/oauth-protected-resource/agents/mcp\""), test::header(refused, "WWW-Authenticate"))
+    Ok(())
+}

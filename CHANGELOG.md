@@ -6,10 +6,14 @@
 - Routing with named routes, typed views that parse a request into a struct, and per-route caching, CORS, security headers, rate limits and body size limits.
 - Templates with inheritance, static files, and uploaded media.
 - Migrations and queries through sqlx, on the built-in terndb or on PostgreSQL with one setting.
-- Users, groups, permissions, sessions, and sign-in by password or emailed code.
+- Users, groups, permissions, sessions, and sign-in by password with a second factor from an authenticator app or by email, with recovery codes.
+- Sign-in with Google, GitHub, GitLab or any OpenID Connect provider.
+- Bearer tokens on API routes: API keys, or JWTs from an identity provider, checked against its published keys.
+- Authentication backends chosen in `settings.toml`, and apps can add their own.
+- The agent endpoint takes OAuth tokens from MCP clients and publishes where to get one.
 - An admin site with search, filters, bulk and custom actions, file uploads, and per-row permissions.
 - Forms, CSRF protection, email, caching, pagination, translations, and time zones.
 - OpenAPI descriptions, WebSockets, and observers for logging and metrics.
 - MCP tools for coding agents, and a debug page in development.
 - A test client, and a build to a single native binary.
-- Requires Gossamer 0.93.1.
+- Requires Gossamer 0.93.2.

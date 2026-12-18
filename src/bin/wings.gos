@@ -124,7 +124,7 @@ fn wings_dependency(checkout: Option<String>) -> Result<String, errors::Error> {
             if !fs::exists(path::join(full, "project.toml")) {
                 return Err(errors::new(f"{full} is not a Wings checkout: it has no project.toml"))
             }
-            Ok(f"{{ path = \"{full}\" }}")
+            Ok(f"{{ path = {settings::toml_string(full)} }}")
         }
         None => Ok(f"{{ git = \"https://github.com/gossamer-lang/gossamer-wings\", tag = \"v{wings::VERSION}\" }}")
     }

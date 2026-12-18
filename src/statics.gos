@@ -8,15 +8,7 @@ const HASH_DIGITS: i64 = 12
 pub fn content_hash(dirs: Vec<String>) -> Result<String, errors::Error> {
     let mut files: Vec<(String, String)> = #[]
     for dir in dirs {
-        if !fs::exists(dir) {
-            continue
-        }
-        fs::walk_dir(dir, |entry| {
-            if entry.is_file {
-                files.push((entry.path.strip_prefix(dir).unwrap_or(entry.path).trim_start_matches('/'), entry.path))
-            }
-            Ok(())
-        })?
+        files.extend(files_under(dir))
     }
     files.sort()
     let mut digests = ""
@@ -27,6 +19,29 @@ pub fn content_hash(dirs: Vec<String>) -> Result<String, errors::Error> {
         digests += sha256::hex(bytes)
     }
     Ok(sha256::hex(digests.bytes()).substring(0, HASH_DIGITS))
+}
+
+/// Every file under `dir`, as `(relative, full)`: its path below `dir` with
+/// `/` between the parts on every platform, and the path to read it from.
+/// Empty when `dir` does not exist.
+pub fn files_under(dir: String) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = #[]
+    collect(dir, "", &mut out)
+    out
+}
+
+fn collect(dir: String, prefix: String, out: &mut Vec<(String, String)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return
+    }
+    for e in entries {
+        let rel = prefix + e.name
+        if e.is_dir {
+            collect(e.path, rel + "/", out)
+        } else {
+            out.push((rel, e.path))
+        }
+    }
 }
 
 /// The path every static URL starts with: `[static] url` between

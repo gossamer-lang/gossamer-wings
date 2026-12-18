@@ -6,7 +6,7 @@ use {
     std::{env, errors, fs, path}
     std::encoding::json
     std::process::{Child, Command, Stdio}
-    wings::scaffold
+    wings::{scaffold, settings}
 }
 
 fn exchange(server: Child, message: String) -> Result<json::Value, errors::Error> {
@@ -32,7 +32,7 @@ fn wings_mcp_serves_the_project_s_tools() -> Result<(), errors::Error> {
     let checkout = env::current_dir()?
     let dir = fs::TempDir::new("wings-mcp")?
     let root = path::join(dir.path(), "site")
-    scaffold::new_project(root, "site", f"{{ path = \"{checkout}\" }}")?
+    scaffold::new_project(root, "site", f"{{ path = {settings::toml_string(checkout)} }}")?
     // The toolchain running this test, which `gos` names in `GOS`.
     let gos = env::var("GOS").unwrap_or("gos")
     assert_eq(Command::new(gos).args(#["fetch"]).dir(root).status()?, 0, "gos fetch in the new project")

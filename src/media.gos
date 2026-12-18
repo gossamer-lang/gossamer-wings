@@ -298,14 +298,14 @@ mod tests {
     use {
         std::{errors, fs, http}
         std::encoding::json
-        crate::{auth, media, sessions, test}
+        crate::{auth, media, sessions, settings, test}
         crate::media::Storage
         crate::policy::{Policy, login_required}
     }
 
     // A client signed in as staff, with files stored in `store`.
     fn staff(store: String, dir: String, view: Option<Policy> = None) -> Result<test::Client, errors::Error> {
-        let mut c = test::client(#[auth::app(), sessions::app(), media::app(view: view)], f"[media]\nstore = \"{store}\"\ndir = \"{dir}\"\nmax_image_bytes = 700000\n")?
+        let mut c = test::client(#[auth::app(), sessions::app(), media::app(view: view)], f"[media]\nstore = \"{store}\"\ndir = {settings::toml_string(dir)}\nmax_image_bytes = 700000\n")?
         let mut db = c.db()?
         auth::create_user(&mut db, "ada", "ada@example.com", "correct horse battery", is_staff: true)?
         c.get("/accounts/login/")

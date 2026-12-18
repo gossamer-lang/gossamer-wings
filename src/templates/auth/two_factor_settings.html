@@ -3,10 +3,14 @@
 {{define "content"}}
 <h1>Sign-in codes</h1>
 {{if .error}}<p class="error">{{.error}}</p>{{end}}
-<p>Codes by email are <strong>{{if .enabled}}on{{else}}off{{end}}</strong>.</p>
+<p>After your password, sign-in asks for
+{{if eq .method "app"}}<strong>a code from your authenticator app</strong>{{else if eq .method "email"}}<strong>a code sent by email</strong>{{else}}<strong>nothing more</strong>{{end}}.</p>
 <form method="post">
 <input type="hidden" name="{{.csrf_field}}" value="{{.csrf_token}}">
-<input type="hidden" name="enabled" value="{{if .enabled}}false{{else}}true{{end}}">
-<button type="submit">Turn {{if .enabled}}off{{else}}on{{end}}</button>
+<label><input type="radio" name="method" value="app"{{if eq .method "app"}} checked{{end}}> Authenticator app</label>
+<label><input type="radio" name="method" value="email"{{if eq .method "email"}} checked{{end}}> Email</label>
+<label><input type="radio" name="method" value="off"{{if eq .method "off"}} checked{{end}}> Off</label>
+<button type="submit">Save</button>
 </form>
+{{if eq .method "app"}}<p class="note"><a href="{{.app_url}}">Set up a new phone</a> (this also makes new recovery codes).</p>{{end}}
 {{end}}

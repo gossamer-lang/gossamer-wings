@@ -44,8 +44,8 @@ const FILE: String = "admin-file"
 /// Tables the admin hides: internal tables nobody edits by hand, and the
 /// memberships and grants that the user and group pages edit. A `Display`
 /// for one of them shows it anyway.
-pub const HIDDEN_TABLES: [String; 8] = [
-    "sqlx_migrations", "wings_sessions", "wings_media_parts", "auth_tokens", "auth_failures", "auth_memberships", "auth_grants", LOG
+pub const HIDDEN_TABLES: [String; 9] = [
+    "sqlx_migrations", "wings_sessions", "wings_media_parts", "auth_tokens", "auth_failures", "auth_memberships", "auth_grants", "auth_totp", LOG
 ]
 
 /// Columns the admin never shows: secrets stored as hashes.

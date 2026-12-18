@@ -118,6 +118,8 @@ nav:
       - wings::settings: reference/settings-module.md
       - wings::db: reference/db.md
       - wings::auth: reference/auth.md
+      - wings::identity: reference/identity.md
+      - wings::two_factor: reference/two-factor.md
       - wings::admin: reference/admin.md
       - wings::sessions: reference/sessions.md
       - wings::cache: reference/cache.md

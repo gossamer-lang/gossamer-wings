@@ -1,4 +1,4 @@
-use std::{encoding::json, errors, fs, html::template, path, strings, sync::MutexCell}
+use {std::{encoding::json, errors, fs, html::template, path, strings, sync::MutexCell}, crate::statics}
 
 /// The comment a template starts with to extend another:
 /// `{{/* extends "base.html" */}}`. The base's text comes first, so the
@@ -47,8 +47,7 @@ impl Templates {
     pub fn names(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = self.embedded.keys().map(|k| (k, "embedded"))
         for dir in self.dirs {
-            for file in files_under(dir) {
-                let name = file.strip_prefix(dir + "/").unwrap_or(file)
+            for (name, _) in statics::files_under(dir) {
                 if !out.iter().any(|(n, _)| n == name) {
                     out.push((name, dir))
                 }
@@ -220,22 +219,6 @@ fn action_keyword(action: String) -> String {
         return "/*"
     }
     inner.split_whitespace().first().unwrap_or("").trim_end_matches("}}").trim_end_matches("-")
-}
-
-// Every file under `dir`, at any depth, as a path starting with `dir`.
-fn files_under(dir: String) -> Vec<String> {
-    let mut out: Vec<String> = #[]
-    let Ok(entries) = fs::read_dir(dir) else {
-        return out
-    }
-    for e in entries {
-        if e.is_dir {
-            out.extend(files_under(e.path))
-        } else {
-            out.push(e.path)
-        }
-    }
-    out
 }
 
 #[cfg(test)]

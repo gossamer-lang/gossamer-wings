@@ -4,7 +4,7 @@ use {
     std::sync::MutexCell
     sqlx
     web::proxy
-    crate::{agents, cache, debug, events, mail, settings::Settings, templates::Templates, urls::Urls}
+    crate::{agents, auth, cache, debug, events, identity, mail, settings::Settings, templates::Templates, urls::Urls}
 }
 
 /// An HTTP error status a view returns instead of a response; the site turns
@@ -68,6 +68,11 @@ pub struct Site {
     /// Every app's migrations, in app order, from which the admin reads the
     /// schema.
     pub migrations: Vec<sqlx::migrate::Migration> = #[]
+    /// The backends `[auth] backends` turns on, in order.
+    pub backends: Vec<auth::Backend> = #[]
+    /// Discovered providers and fetched key sets, for `[oidc]` sign-ins and
+    /// the `jwt` backend.
+    pub identity: Option<identity::Cache> = None
 }
 
 /// One key per use, each derived from `[secret] key`, so if one leaks the
@@ -77,6 +82,8 @@ pub struct Keys {
     pub session: Vec<u8> = #[]
     pub csrf: Vec<u8> = #[]
     pub tokens: Vec<u8> = #[]
+    /// Encrypts the secrets of authenticator apps.
+    pub totp: Vec<u8> = #[]
 }
 
 /// The signed-in user of a request.
@@ -112,6 +119,9 @@ pub struct State {
     pub csrf_token: String = ""
     pub csrf_issued: bool = false
     pub user: Option<User> = None
+    /// The user came from an `Authorization: Bearer` token, so the request
+    /// has no session.
+    pub bearer: bool = false
 }
 
 /// One request's context, passed to its view along with the request. The

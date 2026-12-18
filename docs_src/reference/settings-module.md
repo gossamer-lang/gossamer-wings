@@ -102,7 +102,7 @@ pub struct Csrf
 pub struct Auth
 ```
 
-`[auth]`: the sign-in pages, and how long a password reset link lasts.
+`[auth]`: the sign-in pages, how long a password reset link lasts, and the backends that recognise users.
 
 | Field | Meaning |
 |---|---|
@@ -110,6 +110,54 @@ pub struct Auth
 | `redirect_url: String = "/"` | Where to go after signing in when the request has no `next`. |
 | `reset_ttl_secs: i64 = 3600` |  |
 | `password_min_len: i64 = 10` |  |
+| `backends: Vec<String> = #["password", "api_key"]` | The backends that recognise users, tried in this order: `password` (the sign-in form), `api_key` (`Authorization: Bearer wk_...`), `jwt` (bearer tokens checked as `[jwt]` says), and any an app adds. |
+| `totp_issuer: String = ""` | The name authenticator apps show for the site; "" uses the site's host. |
+
+### `Jwt`
+
+```gossamer
+pub struct Jwt
+```
+
+`[jwt]`: bearer tokens from an identity provider, accepted when `[auth] backends` lists `jwt`. A token's issuer and subject name a user who signed in with that provider (see `[oidc]`), or one `create_users` makes.
+
+| Field | Meaning |
+|---|---|
+| `issuer: String = ""` | The `iss` every token must carry. |
+| `audiences: Vec<String> = #[]` | A token's `aud` must contain one of these. |
+| `algorithms: Vec<String> = #["RS256", "RS384", "RS512", "ES256", "EdDSA"]` | The signing algorithms accepted. With `secret`, list `HS256`, `HS384`, or `HS512` instead. |
+| `jwks_url: String = ""` | Where the issuer publishes its keys; if empty, read from the issuer's OpenID configuration. Not used with `public_key` or `secret`. |
+| `public_key: String = ""` | A PEM file with the one public key tokens are signed with, instead of a key set. |
+| `secret: String = ""` | A shared secret for HS256 / HS384 / HS512 tokens, instead of public keys. Set it with `GOSWINGS_JWT_SECRET` rather than in the file. |
+| `leeway_secs: i64 = 60` | Clock difference allowed on `exp` and `nbf`, in seconds. |
+| `create_users: bool = false` | Create a user for a subject the site has not seen. |
+| `link_by_email: bool = false` | Link a subject the site has not seen to the user with the token's email, when the token says the provider verified it (`email_verified`). |
+
+### `OidcProvider`
+
+```gossamer
+pub struct OidcProvider
+```
+
+One `[oidc.<name>]` table: a provider users can sign in with. The name is the URL segment (`/accounts/oidc/google/login/`), and a name that is a preset (`google`, `github`, `gitlab`) fills in the provider's endpoints.
+
+| Field | Meaning |
+|---|---|
+| `label: String = ""` | The label on the sign-in button; "" uses the preset's or the table's name. |
+| `preset: String = ""` | The preset to start from; "" uses the table's name when it is one. |
+| `issuer: String = ""` | The OpenID Connect issuer, whose endpoints are discovered. Leave it empty for a plain OAuth 2.0 provider and give the endpoints. |
+| `client_id: String = ""` |  |
+| `client_secret: String = ""` | Set with `GOSWINGS_OIDC_<NAME>_CLIENT_SECRET` rather than in the file. |
+| `scopes: Vec<String> = #[]` |  |
+| `authorization_endpoint: String = ""` |  |
+| `token_endpoint: String = ""` |  |
+| `userinfo_endpoint: String = ""` |  |
+| `token_auth: String = ""` | `client_secret_basic` or `client_secret_post`; "" for the preset's or the discovered choice. |
+| `subject_field: String = ""` | The userinfo fields with the user's id, email, and preferred username, for a provider without ID tokens. |
+| `email_field: String = ""` |  |
+| `username_field: String = ""` |  |
+| `create_users: bool = true` | Create an account for someone the site has not seen. |
+| `link_by_email: bool = false` | Link a new sign-in to the account with the same email, when the provider says it verified the email. |
 
 ### `Mail`
 
@@ -246,6 +294,8 @@ A site's settings, read from `settings.toml`. Every section and key has a defaul
 | `sessions: Sessions = Sessions {}` |  |
 | `csrf: Csrf = Csrf {}` |  |
 | `auth: Auth = Auth {}` |  |
+| `jwt: Jwt = Jwt {}` |  |
+| `oidc: Map<String, OidcProvider> = {}` | The OpenID Connect and OAuth 2.0 providers users can sign in with, by name. |
 | `mail: Mail = Mail {}` |  |
 | `agents: Agents = Agents {}` |  |
 | `i18n: I18n = I18n {}` |  |

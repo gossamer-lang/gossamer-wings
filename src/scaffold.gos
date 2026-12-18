@@ -32,7 +32,7 @@ pub fn new_project(root: String, name: String, dependency: String) -> Result<(),
     [project]
     id = "example.com/{name}"
     version = "0.1.0"
-    gossamer-version = "^v0.93.1"
+    gossamer-version = "^v0.93.2"
 
     # The database is chosen while compiling. The wings command turns on the
     # feature [database] driver in settings.toml names; terndb needs none.
