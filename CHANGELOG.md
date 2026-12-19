@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 - Gossamer 0.93.5
+
+- New projects from `wings new` start on Gossamer 0.93.5.
+- Requires Gossamer 0.93.5, which fixes same-named structs in two modules on the VM, so `wings run` builds such values correctly.
+
 ## 0.1.1 - Gossamer 0.93.4
 
 - Lower CPU use while a site is idle.
