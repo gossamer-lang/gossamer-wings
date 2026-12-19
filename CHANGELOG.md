@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 - Gossamer 0.93.4
+
+- Lower CPU use while a site is idle.
+- A project with a module named like a standard one, such as `collections`, builds when it uses `sync::Map`.
+- Requires Gossamer 0.93.4.
+
 ## 0.1.0 - Initial release
 
 - The `wings` command: `wings new`, `wings run`, `wings migrate`, and commands an app adds.

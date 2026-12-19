@@ -249,7 +249,7 @@ Builds the site without serving it, to check that the settings, the routes, the 
 ### `VERSION`
 
 ```gossamer
-pub const VERSION: String = "0.1.0"
+pub const VERSION: String = "0.1.1"
 ```
 
 The version of Wings.
