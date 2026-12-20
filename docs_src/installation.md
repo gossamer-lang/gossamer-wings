@@ -27,9 +27,25 @@ gos --version
 On Windows, download `gos-VERSION-windows-x86_64-setup.exe` from the
 [Gossamer releases](https://github.com/gossamer-lang/gossamer/releases).
 
+## Install Script
+
+On Linux x86_64, FreeBSD x86_64 and macOS, this installs the latest release to
+`~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gossamer-lang/gossamer-wings/main/scripts/install.sh | sh
+```
+
+Set `PREFIX` to install somewhere else, and `WINGS_VERSION` to pick a release:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gossamer-lang/gossamer-wings/main/scripts/install.sh | sudo env PREFIX=/usr/local sh
+curl -fsSL https://raw.githubusercontent.com/gossamer-lang/gossamer-wings/main/scripts/install.sh | WINGS_VERSION=v0.1.2 sh
+```
+
 ## Release Packages
 
-Download the package for your platform from the
+Or download the package for your platform from the
 [releases page](https://github.com/gossamer-lang/gossamer-wings/releases).
 
 | Platform | Package | Requirements |
@@ -115,6 +131,8 @@ Check the install:
 wings --version
 ```
 
+Then [start a project](tutorial/part1.md).
+
 ## From Source
 
 With the Gossamer toolchain and a Rust toolchain (web-gos builds a small Rust
@@ -123,12 +141,16 @@ binding with Cargo the first time):
 ```sh
 git clone https://github.com/gossamer-lang/gossamer-wings
 cd gossamer-wings
-gos fetch
-gos build --release --bin wings     # target/release/wings
+./install.sh              # installs to ~/.local/bin
+./install.sh --system     # or to /usr/local/bin, with sudo
 ```
 
-`gos fetch` downloads the libraries Wings uses, at the release tags listed in
-`project.toml`.
+On Windows, build the command and add its folder to your `PATH`:
+
+```sh
+gos fetch
+gos build --release --bin wings     # target/release/wings.exe
+```
 
 A project can use a Wings checkout instead of a release:
 

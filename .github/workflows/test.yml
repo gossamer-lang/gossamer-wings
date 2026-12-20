@@ -147,6 +147,13 @@ jobs:
       - name: The example site (native)
         run: cd examples/notes && gos test --native .
 
+      # The latest release, downloaded and installed as the README says.
+      - name: Install script
+        if: runner.os != 'Windows'
+        run: |
+          PREFIX="$RUNNER_TEMP/downloaded" sh < scripts/install.sh
+          "$RUNNER_TEMP/downloaded/bin/wings" --version
+
       # The release package links and installs on the oldest glibc it targets.
       - name: Release package
         if: runner.os == 'Linux'

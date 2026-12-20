@@ -12,24 +12,42 @@ guides and reference.
 
 ## Install
 
-Download the `wings` command from the
-[releases page](https://github.com/gossamer-lang/gossamer-wings/releases): packages for
-Linux (`.deb`, `.rpm`, AppImage, tarball), FreeBSD, macOS and Windows (installer and zip).
-Wings also needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.93.5
-or newer on the `PATH`.
+Wings needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.93.5 or
+newer. On Linux, macOS and FreeBSD, install it and then the `wings` command, both into
+`~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gossamer-lang/gossamer/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/gossamer-lang/gossamer-wings/main/scripts/install.sh | sh
+wings --version
+```
+
+On Windows, run the setup programs from the
+[Gossamer](https://github.com/gossamer-lang/gossamer/releases) and
+[Wings](https://github.com/gossamer-lang/gossamer-wings/releases) releases. The Wings
+releases also have `.deb`, `.rpm` and AppImage packages.
+
+To build `wings` from source, which also needs a Rust toolchain:
+
+```sh
+git clone https://github.com/gossamer-lang/gossamer-wings
+cd gossamer-wings
+./install.sh
+```
+
+See the [installation guide](https://gossamer-lang.github.io/gossamer-wings/installation/)
+for every package and option.
+
+## Start a Project
 
 ```sh
 wings new mysite
-cd mysite && wings run
+cd mysite
+wings run          # http://127.0.0.1:8000
 ```
 
-From a checkout:
-
-```sh
-gos fetch                             # the libraries, at the tags in project.toml
-gos build --bin wings                 # target/debug/wings
-wings new mysite --wings .            # a project using this checkout
-```
+The [tutorial](https://gossamer-lang.github.io/gossamer-wings/tutorial/) builds a blog from
+here.
 
 A project's `main` passes its apps to `wings::main`:
 
@@ -74,8 +92,10 @@ port as the pages.
 ## Development
 
 ```sh
+gos fetch                             # the libraries, at the tags in project.toml
 gos fmt --check . && gos lint .
 gos test . && gos test --native .
+wings new mysite --wings .            # a project using this checkout
 scripts/package.sh --host dist        # the release package for this machine
 scripts/build-docs.sh --serve         # the documentation site at http://127.0.0.1:8000
 ```
