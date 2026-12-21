@@ -71,6 +71,10 @@ turns on the feature `[database] driver` names, and those `--features` lists
 Serves the development tools to a coding agent over stdio, for the project in
 the current folder ([Agents](../agents.md)).
 
+While the project does not build, the tools are still listed, and calling one
+answers the compile error. In a project that does not depend on
+`gossamer-wings`, only `wings_startapp` is listed, and it refuses.
+
 ### `wings version`, `wings help`
 
 The version, and the list of commands, the project's apps' commands included

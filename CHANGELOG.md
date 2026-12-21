@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 - Faster routing and Gossamer 0.94.0
+
+- A request for a route with captures (`posts/{id}`) costs far less: only routes that can match its first path segment are tried, and captures are built only for the route that answers.
+- Fixed: in a project that is not a Wings site, such as the Wings repository, `wings mcp`, `wings help`, and any command `wings` did not know ran the project's program with that command. When that program was `wings` itself, it started copies of itself without end. The site commands now say that the folder is not a Wings site.
+- `wings mcp` in such a project still serves its skill card and settings reference.
+- `wings mcp` lists the development tools while the project does not build; calling one answers the compile error.
+- Requires Gossamer 0.94.0, whose server spreads connections over every core and no longer grows its memory while many clients connect and leave.
+
 ## 0.1.2 - Gossamer 0.93.5
 
 - New projects from `wings new` start on Gossamer 0.93.5.

@@ -12,7 +12,7 @@ guides and reference.
 
 ## Install
 
-Wings needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.93.5 or
+Wings needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.94.0 or
 newer. On Linux, macOS and FreeBSD, install it and then the `wings` command, both into
 `~/.local/bin`:
 

@@ -1,7 +1,7 @@
 [project]
 id = "example.com/notes"
 version = "0.1.0"
-gossamer-version = "^v0.93.5"
+gossamer-version = "^v0.94.0"
 
 # `[database] driver` in settings.toml picks the database: the wings command
 # turns on the feature of that name.

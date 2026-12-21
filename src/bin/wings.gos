@@ -17,7 +17,7 @@ use {
     std::process::{Command, Stdio}
     web::mcp
     wings
-    wings::{deploy, scaffold, settings}
+    wings::{deploy, devtools, scaffold, settings}
 }
 
 fn main() {
@@ -40,7 +40,7 @@ fn main() {
         }
         "help" | "-h" | "--help" => {
             usage()
-            if fs::exists("project.toml") { in_project_with("commands", #[]) } else { Ok(()) }
+            if in_site().unwrap_or(false) { in_project_with("commands", #[]) } else { Ok(()) }
         }
         _ => app_command(command, rest)
     }
@@ -70,11 +70,24 @@ fn usage() {
     """)
 }
 
+const NOT_A_SITE: String = "this folder is not a Wings site: no project.toml here depends on gossamer-wings"
+
+/// Whether the project in this folder is a Wings site, whose program answers
+/// the site commands.
+fn in_site() -> Result<bool, errors::Error> {
+    if !fs::exists("project.toml") { return Ok(false) }
+    deploy::is_site(fs::read_to_string("project.toml")?)
+}
+
+fn require_site() -> Result<(), errors::Error> {
+    if in_site()? { Ok(()) } else { Err(errors::new(NOT_A_SITE)) }
+}
+
 /// Runs a command added by one of the project's apps. If no app adds that
 /// command, the project's program lists the available ones.
 fn app_command(command: String, rest: Vec<String>) -> Result<(), errors::Error> {
-    if !fs::exists("project.toml") {
-        return Err(errors::new(f"unknown command {command}"))
+    if !in_site()? {
+        return Err(errors::new(f"unknown command {command}; {NOT_A_SITE}"))
     }
     in_project_with(command, rest)
 }
@@ -90,9 +103,7 @@ fn in_project(command: String, rest: Vec<String>) -> Result<(), errors::Error> {
 /// Builds and runs the project's program with `command` and its arguments,
 /// in this folder.
 fn in_project_with(command: String, rest: Vec<String>) -> Result<(), errors::Error> {
-    if !fs::exists("project.toml") {
-        return Err(errors::new("no project.toml here; run it in a project's folder"))
-    }
+    require_site()?
     let mut args = #["run"]
     args.extend(feature_flags()?)
     args.extend(#[".", command])
@@ -158,9 +169,7 @@ fn start_app(args: Vec<String>) -> Result<(), errors::Error> {
     let [name] = args else {
         return Err(errors::new("expected `wings startapp <name>`"))
     }
-    if !fs::exists("project.toml") {
-        return Err(errors::new("no project.toml here; run it in a project's folder"))
-    }
+    require_site()?
     if scaffold::start_app(".", name)? {
         println(f"wings: created src/{name} and added {name}::app() to src/main.gos")
     } else {
@@ -172,9 +181,7 @@ fn start_app(args: Vec<String>) -> Result<(), errors::Error> {
 /// Builds the project's program in release mode and packages it, with its
 /// production settings and the folders it reads, in `dist/<name>-<version>`.
 fn build(args: Vec<String>) -> Result<(), errors::Error> {
-    if !fs::exists("project.toml") {
-        return Err(errors::new("no project.toml here; run it in a project's folder"))
-    }
+    require_site()?
     let mut target = ""
     let mut features = ""
     let mut rest = args
@@ -250,6 +257,9 @@ fn serve_mcp(rest: Vec<String>) -> Result<(), errors::Error> {
 }
 
 fn startapp_tool(args: json::Value) -> mcp::ToolResult {
+    if let Err(e) = require_site() {
+        return mcp::ToolResult { text: f"{e}", is_error: true }
+    }
     let name = json::get(args, "name").and_then(|n| json::as_str(n)).unwrap_or("")
     match scaffold::start_app(".", name) {
         Ok(true) => mcp::ToolResult { text: f"created src/{name} and added {name}::app() to src/main.gos" }
@@ -287,24 +297,43 @@ fn last_line(text: String) -> String {
     text.lines().filter(|l| l.trim() != "").last().unwrap_or("")
 }
 
+// The site's own tools. While its program does not build, the built-in ones
+// are still listed: calling one answers the compile error.
 fn project_tools() -> Result<Vec<mcp::Tool>, errors::Error> {
+    if !in_site()? { return Ok(#[]) }
+    match listed_by_project() {
+        Ok(tools) => Ok(tools)
+        Err(e) => {
+            eprintln(f"wings mcp: {e}")
+            Ok(devtools::builtin().map(|t| project_tool(t.name, t.description, t.input_schema)))
+        }
+    }
+}
+
+fn listed_by_project() -> Result<Vec<mcp::Tool>, errors::Error> {
     let code, out, err = project_program(#["mcp-list"], "")?
     if code != 0 {
         return Err(errors::new(err.trim()))
     }
     let listed = json::parse(last_line(out))?
-    Ok(json::as_array(listed).unwrap_or(#[]).map(|t| {
-        let name = json::get(t, "name").and_then(|n| json::as_str(n)).unwrap_or("")
-        mcp::Tool {
-            name
-            description: json::get(t, "description").and_then(|d| json::as_str(d)).unwrap_or("")
-            input_schema: json::get(t, "inputSchema").unwrap_or(json::Value::object())
-            run: |args| project_call(name, args).unwrap_or(mcp::ToolResult { text: f"no tool is named {name}", is_error: true })
-        }
-    }))
+    Ok(json::as_array(listed).unwrap_or(#[]).map(|t| project_tool(
+        json::get(t, "name").and_then(|n| json::as_str(n)).unwrap_or("")
+        json::get(t, "description").and_then(|d| json::as_str(d)).unwrap_or("")
+        json::get(t, "inputSchema").unwrap_or(json::Value::object())
+    )))
+}
+
+fn project_tool(name: String, description: String, input_schema: json::Value) -> mcp::Tool {
+    mcp::Tool {
+        name
+        description
+        input_schema
+        run: |args| project_call(name, args).unwrap_or(mcp::ToolResult { text: f"no tool is named {name}", is_error: true })
+    }
 }
 
 fn project_call(name: String, args: json::Value) -> Option<mcp::ToolResult> {
+    if !in_site().unwrap_or(false) { return None }
     let input = json::encode(args).unwrap_or("{}")
     let outcome = project_program(#["mcp-call", name], input)
     let Ok((code, out, err)) = outcome else {

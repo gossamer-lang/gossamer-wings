@@ -115,8 +115,9 @@ fn object_text(members: Vec<(String, String)>) -> String {
 /// and a value that does not decode each give a 400 that describes the
 /// problem.
 pub fn decode<In>(r: http::Request, params: Vec<(String, String)>, fields: Frozen<Fields<In>>) -> Result<In, HttpError> {
+    // Without a body there is no media type to read.
     let content = if r.body == "" { "" } else { content_type(r) }
-    if content != JSON && content != FORM {
+    if content == "" || (content != JSON && content != FORM) {
         if let Some(value) = decode_text::<In>(params, r, fields) {
             return Ok(value)
         }

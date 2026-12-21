@@ -63,6 +63,16 @@ pub fn project_name(text: String) -> Result<(String, String), errors::Error> {
     Ok((name, word("version")))
 }
 
+/// The id of the Wings package, as a site's `[dependencies]` names it.
+pub const PACKAGE: String = "github.com/gossamer-lang/gossamer-wings"
+
+/// Whether `project` (a `project.toml`) is a Wings site: one that depends on
+/// Wings. The program of any other project, Wings' own included, does not
+/// answer the site commands.
+pub fn is_site(project: String) -> Result<bool, errors::Error> {
+    Ok(json::get(toml::parse(project)?, "dependencies").and_then(|d| json::get(d, PACKAGE)).is_some())
+}
+
 /// The project feature that builds it for the database `driver` named in
 /// `[database] driver`: the feature with that name, if `project` (its
 /// `project.toml`) declares one. Otherwise the project builds as is.
@@ -91,7 +101,7 @@ pub fn pack(out: String, program: String, settings: String, folders: Vec<String>
 mod tests {
     use {
         std::{errors, fs, path}
-        super::{database_feature, folders, pack, production_settings, project_name}
+        super::{database_feature, folders, is_site, pack, production_settings, project_name}
     }
 
     #[test]
@@ -104,6 +114,14 @@ mod tests {
                 Err(_) => assert(true)
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_site_is_a_project_that_depends_on_wings() -> Result<(), errors::Error> {
+        assert(is_site("[project]\nid = \"e.com/x\"\n[dependencies]\n\"github.com/gossamer-lang/gossamer-wings\" = { path = \"..\" }\n")?)
+        assert(!is_site("[project]\nid = \"github.com/gossamer-lang/gossamer-wings\"\n[dependencies]\n\"e.com/y\" = \"1.0.0\"\n")?)
+        assert(!is_site("[project]\nid = \"e.com/x\"\n")?)
         Ok(())
     }
 

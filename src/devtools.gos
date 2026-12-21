@@ -38,19 +38,19 @@ pub fn tools(settings: Settings, apps: Vec<App>) -> Result<Vec<mcp::Tool>, error
             Err(e) => f"{e}"
         }
     }
-    let mut out = #[
-        tool("routes", "Every route: its method (GET, POST, ..., SOCKET, AGENT), pattern, name, and an agent route's description.", none(), |_a| routes(s))
-        tool("reverse", "The URL of the route named `name`, its captures filled from `args`.", props(#[("name", "string"), ("args", "object")], #["name"]), |a| reverse(s, a))
-        tool("settings", "The settings in effect, environment overrides applied, with secrets redacted.", none(), |_a| shown_settings(settings))
-        tool("check", "Builds the site as `wings check` does: settings, routes, database, and templates.", none(), |_a| check(settings, apps))
-        tool("templates", "Every template, with the folder it is read from.", none(), |_a| templates(s))
-        tool("render", "The template `template` rendered with the JSON `data`.", props(#[("template", "string"), ("data", "object")], #["template"]), |a| render(s, a))
-        tool("request", "An HTTP request served in process, as the running site would: `method` (GET by default), `path`, `headers`, and `body`.", props(#[("method", "string"), ("path", "string"), ("headers", "object"), ("body", "string")], #["path"]), |a| request(s, static_dirs(settings, apps), pool_error, a))
-        tool("migrations", "The ids of the migrations applied and pending.", none(), |_a| migrations(settings, apps))
-        tool("migrate", "Applies the pending migrations.", none(), |_a| migrate_all(settings, apps))
-        tool("query", "Runs a read-only SQL query against the development database; it can never write.", props(#[("sql", "string")], #["sql"]), |a| query(settings, a))
-        tool("execute", "Runs a SQL statement that writes to the development database.", props(#[("sql", "string")], #["sql"]), |a| execute(settings, a))
-    ]
+    let statics = static_dirs(settings, apps)
+    let mut out = builtin().map(|t| {
+        let name = t.name.substring(PREFIX.byte_len(), t.name.byte_len())
+        mcp::Tool {
+            name: t.name
+            description: t.description
+            input_schema: t.input_schema
+            run: |args| match run(name, args, s, settings, apps, statics, pool_error) {
+                Ok(v) => mcp::ToolResult { text: json::encode(v).unwrap_or(""), structured: Some(v) }
+                Err(e) => mcp::ToolResult { text: f"{e}", is_error: true }
+            }
+        }
+    })
     out.extend(agents::mcp_tools(s))
     Ok(out)
 }
@@ -85,15 +85,50 @@ pub fn call_from_stdin(settings: Settings, apps: Vec<App>, name: String) -> Resu
     Ok(())
 }
 
-fn tool(name: String, description: String, input_schema: json::Value, run: Fn(json::Value) -> Result<json::Value, errors::Error>) -> mcp::Tool {
-    mcp::Tool {
-        name: PREFIX + name
-        description
-        input_schema
-        run: |args| match run(args) {
-            Ok(v) => mcp::ToolResult { text: json::encode(v).unwrap_or(""), structured: Some(v) }
-            Err(e) => mcp::ToolResult { text: f"{e}", is_error: true }
-        }
+/// A tool as an agent sees it: its name, what it does, and its arguments.
+pub struct Described {
+    pub name: String
+    pub description: String
+    pub input_schema: json::Value
+}
+
+/// The development tools every site has. They are described without the
+/// site, so they can be listed while its program does not build.
+pub fn builtin() -> Vec<Described> {
+    #[
+        described("routes", "Every route: its method (GET, POST, ..., SOCKET, AGENT), pattern, name, and an agent route's description.", none())
+        described("reverse", "The URL of the route named `name`, its captures filled from `args`.", props(#[("name", "string"), ("args", "object")], #["name"]))
+        described("settings", "The settings in effect, environment overrides applied, with secrets redacted.", none())
+        described("check", "Builds the site as `wings check` does: settings, routes, database, and templates.", none())
+        described("templates", "Every template, with the folder it is read from.", none())
+        described("render", "The template `template` rendered with the JSON `data`.", props(#[("template", "string"), ("data", "object")], #["template"]))
+        described("request", "An HTTP request served in process, as the running site would: `method` (GET by default), `path`, `headers`, and `body`.", props(#[("method", "string"), ("path", "string"), ("headers", "object"), ("body", "string")], #["path"]))
+        described("migrations", "The ids of the migrations applied and pending.", none())
+        described("migrate", "Applies the pending migrations.", none())
+        described("query", "Runs a read-only SQL query against the development database; it can never write.", props(#[("sql", "string")], #["sql"]))
+        described("execute", "Runs a SQL statement that writes to the development database.", props(#[("sql", "string")], #["sql"]))
+    ]
+}
+
+fn described(name: String, description: String, input_schema: json::Value) -> Described {
+    Described { name: PREFIX + name, description, input_schema }
+}
+
+// Runs the built-in tool `name`, given without its prefix.
+fn run(name: String, args: json::Value, s: Site, settings: Settings, apps: Vec<App>, statics: Vec<String>, pool_error: String) -> Result<json::Value, errors::Error> {
+    match name {
+        "routes" => routes(s)
+        "reverse" => reverse(s, args)
+        "settings" => shown_settings(settings)
+        "check" => check(settings, apps)
+        "templates" => templates(s)
+        "render" => render(s, args)
+        "request" => request(s, statics, pool_error, args)
+        "migrations" => migrations(settings, apps)
+        "migrate" => migrate_all(settings, apps)
+        "query" => query(settings, args)
+        "execute" => execute(settings, args)
+        _ => Err(errors::new(f"no tool is named {PREFIX}{name}"))
     }
 }
 

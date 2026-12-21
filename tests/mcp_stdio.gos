@@ -1,6 +1,8 @@
 // `wings mcp` over stdio against a project `wings new` writes: the
 // development tools listed and answering, the skill card served, and a
-// compile error reported as the tool's error until the source is fixed.
+// compile error reported as the tool's error until the source is fixed. A
+// folder whose project is not a Wings site gets the tools that need no site,
+// and its program is never run.
 
 use {
     std::{env, errors, fs, path}
@@ -27,6 +29,62 @@ fn call(server: Child, id: i64, tool: String) -> Result<json::Value, errors::Err
     exchange(server, f"""{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{{}}}}}}""")
 }
 
+// `wings mcp` of the checkout this test runs in, started in the folder `root`
+// with the toolchain running the test, which `gos` names in `GOS`.
+fn serve_mcp_in(root: String) -> Result<Child, errors::Error> {
+    Command::new(env::var("GOS").unwrap_or("gos"))
+        .args(#["run", "--bin", "wings", env::current_dir()?, "mcp"])
+        .dir(root)
+        .stdin(Stdio::Piped)
+        .stdout(Stdio::Piped)
+        .stderr(Stdio::Piped)
+        .spawn()
+}
+
+fn listed_tools(server: Child, id: i64) -> Result<Vec<String>, errors::Error> {
+    let list = exchange(server, f"""{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}""")?
+    Ok(json::pointer(list, "/result/tools").and_then(|t| json::as_array(t)).unwrap_or(#[])
+        .map(|t| text_at(t, "/name")))
+}
+
+#[test]
+fn wings_mcp_answers_in_the_wings_repository_itself() -> Result<(), errors::Error> {
+    let server = serve_mcp_in(env::current_dir()?)?
+    defer server.kill()
+    assert_eq(listed_tools(server, 1)?, #["wings_startapp"])
+    let refused = call(server, 2, "wings_routes")?
+    assert_eq(text_at(refused, "/error/message"), "unknown tool wings_routes")
+    let card = exchange(server, """{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"wings://skill-card"}}""")?
+    assert(text_at(card, "/result/contents/0/text").starts_with("# Gossamer Wings"))
+    Ok(())
+}
+
+#[test]
+fn a_project_that_is_not_a_site_is_never_run() -> Result<(), errors::Error> {
+    let dir = fs::TempDir::new("wings-plain")?
+    let root = dir.path()
+    fs::create_dir_all(path::join(root, "src"))?
+    fs::write(path::join(root, "project.toml"), "[project]\nid = \"example.com/plain\"\nversion = \"0.1.0\"\n".bytes())?
+    fs::write(path::join(root, "src/main.gos"), "use std::fs\n\nfn main() { fs::write(\"ran\", \"\".bytes()).unwrap() }\n".bytes())?
+    let server = serve_mcp_in(root)?
+    defer server.kill()
+    assert_eq(listed_tools(server, 1)?, #["wings_startapp"])
+    let added = exchange(server, """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wings_startapp","arguments":{"name":"blog"}}}""")?
+    assert_eq(json::pointer(added, "/result/isError").and_then(|v| json::as_bool(v)), Some(true))
+    assert(!fs::exists(path::join(root, "src/blog")))
+
+    let gos = env::var("GOS").unwrap_or("gos")
+    for command in ["run", "migrate", "routes", "agent-key", "mcp-list", "no-such-command", "startapp", "build"] {
+        let out = Command::new(gos).args(#["run", "--bin", "wings", env::current_dir()?, command]).dir(root).output()?
+        assert(out.code != 0, f"wings {command} succeeded")
+        assert(out.stderr.contains("not a Wings site") || out.stderr.contains("expected `wings"), f"wings {command}: {out.stderr}")
+    }
+    let help = Command::new(gos).args(#["run", "--bin", "wings", env::current_dir()?, "help"]).dir(root).output()?
+    assert_eq(help.code, 0)
+    assert(!fs::exists(path::join(root, "ran")), "the project's own program ran")
+    Ok(())
+}
+
 #[test]
 fn wings_mcp_serves_the_project_s_tools() -> Result<(), errors::Error> {
     let checkout = env::current_dir()?
@@ -36,20 +94,12 @@ fn wings_mcp_serves_the_project_s_tools() -> Result<(), errors::Error> {
     // The toolchain running this test, which `gos` names in `GOS`.
     let gos = env::var("GOS").unwrap_or("gos")
     assert_eq(Command::new(gos).args(#["fetch"]).dir(root).status()?, 0, "gos fetch in the new project")
-    let server = Command::new(gos)
-        .args(#["run", "--bin", "wings", checkout, "mcp"])
-        .dir(root)
-        .stdin(Stdio::Piped)
-        .stdout(Stdio::Piped)
-        .stderr(Stdio::Piped)
-        .spawn()?
+    let server = serve_mcp_in(root)?
     defer server.kill()
 
     let init = exchange(server, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""")?
     assert_eq(text_at(init, "/result/serverInfo/name"), "wings")
-    let list = exchange(server, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")?
-    let names = json::pointer(list, "/result/tools").and_then(|t| json::as_array(t)).unwrap_or(#[])
-        .map(|t| text_at(t, "/name"))
+    let names = listed_tools(server, 2)?
     assert(names.contains("wings_routes"), f"{names}")
     assert(names.contains("wings_startapp"), f"{names}")
 
@@ -64,6 +114,10 @@ fn wings_mcp_serves_the_project_s_tools() -> Result<(), errors::Error> {
     let failed = call(server, 5, "wings_routes")?
     assert_eq(json::pointer(failed, "/result/isError").and_then(|v| json::as_bool(v)), Some(true))
     assert(text_at(failed, "/result/content/0/text").contains("error"), f"{failed}")
+    // The built-in tools stay listed, so an agent can call one and read the
+    // compile error.
+    let broken = listed_tools(server, 7)?
+    assert(broken.contains("wings_routes") && broken.contains("wings_startapp"), f"{broken}")
     fs::write(views, good.bytes())?
     let fixed = call(server, 6, "wings_routes")?
     assert_eq(text_at(fixed, "/result/structuredContent/routes/0/pattern"), "/")
