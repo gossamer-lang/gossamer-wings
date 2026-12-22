@@ -29,6 +29,7 @@ An app reads a section of the file with `settings::section::<T>(settings, "name"
 | `addr` | `"127.0.0.1:8000"` | `GOSWINGS_SERVER_ADDR` | Where the site listens |
 | `base_url` | `""` | `GOSWINGS_SERVER_BASE_URL` | The site's public address, for links read away from it: mail, feeds, sitemaps. Empty takes it from each request |
 | `debug` | `false` | `GOSWINGS_SERVER_DEBUG` | Development mode: templates reload, errors show what failed, and the development tools work |
+| `gzip_level` | `6` | `GOSWINGS_SERVER_GZIP_LEVEL` | How hard `compress_gzip` compresses: 1 (least CPU) to 9 (smallest body) |
 | `max_body_bytes` | `10485760` | `GOSWINGS_SERVER_MAX_BODY_BYTES` | The largest request body accepted |
 | `middleware` | `[]` | `GOSWINGS_SERVER_MIDDLEWARE` | `std::http` middleware around every request, outermost first |
 | `trusted_proxies` | `[]` | `GOSWINGS_SERVER_TRUSTED_PROXIES` | Proxies whose forwarded headers are believed: addresses or ranges |

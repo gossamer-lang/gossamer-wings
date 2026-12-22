@@ -267,6 +267,15 @@ impl Handler {
     // and does not read the clock.
     fn route(&self, r: http::Request) -> http::Response {
         if self.site.observers.is_empty() {
+            // Most requests are for a route without captures or a policy: it
+            // answers with no match to build or plan to check, and without
+            // entering `respond`, whose frame covers every other case.
+            if !self.site.urls.has_socket_routes() {
+                let index = self.site.urls.direct_route(r.method, r.path)
+                if index >= 0 && !self.site.urls.has_plan(index) && let Some(view) = self.site.urls.view_at(index) {
+                    return self.answer(view, r, #[], None, "", false)
+                }
+            }
             let response, _ = self.respond(r, false)
             return response
         }
@@ -288,51 +297,72 @@ impl Handler {
         // Reading the upgrade headers means scanning every header line, so it
         // only happens when a `socket` route exists.
         let upgrade = self.site.urls.has_socket_routes() && websocket::is_websocket_upgrade(r)
+        // Each case answers in a function of its own, so a request touches
+        // the stack only the case it takes needs.
         match self.site.urls.resolve(r.method, r.path, upgrade: upgrade) {
             Match::Found(view, params, index) => {
-                let route = if observed { self.site.urls.event_name(index) } else { "" }
-                if observed {
-                    self.emit(Event::Matched { route, method: r.method, path: r.path })
+                if !observed && !self.site.urls.has_plan(index) {
+                    return (self.answer(view, r, params, None, "", false), "")
                 }
-                let response = match self.site.urls.plan(index) {
-                    None => self.answer(view, r, params, None, route, observed)
-                    Some(plan) => match plan.check(r) {
-                        Some(Ok(refused)) => plan.finish(refused)
-                        Some(Err(e)) => plan.finish(views::error_page(self.site, r, e))
-                        None if plan.stateful() => match state::open(self.site, plan, r) {
-                            Ok(st) => plan.finish(state::close(self.site, r, st, self.answer(view, r, params, Some(st), route, observed)))
-                            Err(refused) => plan.finish(refused)
-                        }
-                        None => plan.finish(self.answer(view, r, params, None, route, observed))
-                    }
-                }
-                (response, route)
+                self.found(view, r, params, index, observed)
             }
-            Match::WrongMethod(allowed) => {
-                if is_preflight(r) && let Some(answer) = self.site.urls.preflight(r.path) {
-                    return (answer, "")
+            Match::WrongMethod(allowed) => (self.wrong_method(r, allowed), "")
+            Match::UpgradeRequired => (self.upgrade_required(r), "")
+            Match::Upgrade(handler, params) => (self.upgraded(r, handler, params), "")
+            Match::NotFound => (self.not_found(r, observed), "")
+        }
+    }
+
+    // The response of a found route whose policy or observers have work to
+    // do, and the route's name for events ("" if `observed` is false).
+    fn found(&self, view: View, r: http::Request, params: Vec<(String, String)>, index: i64, observed: bool) -> (http::Response, String) {
+        let route = if observed { self.site.urls.event_name(index) } else { "" }
+        if observed {
+            self.emit(Event::Matched { route, method: r.method, path: r.path })
+        }
+        let response = match self.site.urls.plan(index) {
+            None => self.answer(view, r, params, None, route, observed)
+            Some(plan) => match plan.check(r) {
+                Some(Ok(refused)) => plan.finish(refused)
+                Some(Err(e)) => plan.finish(views::error_page(self.site, r, e))
+                None if plan.stateful() => match state::open(self.site, plan, r) {
+                    Ok(st) => plan.finish(state::close(self.site, r, st, self.answer(view, r, params, Some(st), route, observed)))
+                    Err(refused) => plan.finish(refused)
                 }
-                let page = views::error_page(self.site, r, HttpError { status: 405, message: "method not allowed" })
-                (page.with_header("Allow", allowed.join(", ")), "")
-            }
-            Match::UpgradeRequired => {
-                let page = views::error_page(self.site, r, HttpError { status: 426, message: "upgrade required" })
-                (page.with_header("Upgrade", "websocket"), "")
-            }
-            Match::Upgrade(handler, params) => {
-                let response = match websocket::upgrade(r, Upgraded { request: r, handler, ctx: Ctx { site: self.site, params } }) {
-                    Ok(response) => response
-                    Err(e) => views::error_page(self.site, r, HttpError::bad_request(f"{e}"))
-                }
-                (response, "")
-            }
-            Match::NotFound => {
-                if observed {
-                    self.emit(Event::NotFound { method: r.method, path: r.path })
-                }
-                (views::error_page(self.site, r, HttpError::not_found()), "")
+                None => plan.finish(self.answer(view, r, params, None, route, observed))
             }
         }
+        (response, route)
+    }
+
+    // A path a route matches with another method: the CORS preflight a
+    // route allows, or a 405 naming the methods that would match.
+    fn wrong_method(&self, r: http::Request, allowed: Vec<String>) -> http::Response {
+        if is_preflight(r) && let Some(answer) = self.site.urls.preflight(r.path) {
+            return answer
+        }
+        let page = views::error_page(self.site, r, HttpError { status: 405, message: "method not allowed" })
+        page.with_header("Allow", allowed.join(", "))
+    }
+
+    fn upgrade_required(&self, r: http::Request) -> http::Response {
+        let page = views::error_page(self.site, r, HttpError { status: 426, message: "upgrade required" })
+        page.with_header("Upgrade", "websocket")
+    }
+
+    // The upgrade to a WebSocket that `handler` serves.
+    fn upgraded(&self, r: http::Request, handler: SocketView, params: Vec<(String, String)>) -> http::Response {
+        match websocket::upgrade(r, Upgraded { request: r, handler, ctx: Ctx { site: self.site, params } }) {
+            Ok(response) => response
+            Err(e) => views::error_page(self.site, r, HttpError::bad_request(f"{e}"))
+        }
+    }
+
+    fn not_found(&self, r: http::Request, observed: bool) -> http::Response {
+        if observed {
+            self.emit(Event::NotFound { method: r.method, path: r.path })
+        }
+        views::error_page(self.site, r, HttpError::not_found())
     }
 
     // The view's response, or the error page for the error it returned.
@@ -550,15 +580,17 @@ pub fn serve_handler(server: http::Server, handler: Handler, names: Vec<String>)
     let Some(innermost) = names.last() else {
         return server.serve(handler)
     }
-    let mut chain = wrap(handler, innermost)?
+    let gzip_level = handler.site.settings.server.gzip_level
+    let mut chain = wrap(handler, innermost, gzip_level)?
     for i in (0..names.len() - 1).rev() {
-        chain = wrap(chain, names[i])?
+        chain = wrap(chain, names[i], gzip_level)?
     }
     server.serve(chain)
 }
 
-/// `inner` wrapped in the middleware named `name`.
-fn wrap<H: http::Handler>(inner: H, name: String) -> Result<middleware::Chain, errors::Error> {
+/// `inner` wrapped in the middleware named `name`; `gzip_level` is the level
+/// `compress_gzip` compresses at.
+fn wrap<H: http::Handler>(inner: H, name: String, gzip_level: i64) -> Result<middleware::Chain, errors::Error> {
     Ok(match name {
         "request_id" => middleware::request_id(inner)
         "logger" => middleware::logger(inner)
@@ -568,7 +600,7 @@ fn wrap<H: http::Handler>(inner: H, name: String) -> Result<middleware::Chain, e
         "hsts" => middleware::hsts(inner, middleware::HstsConfig::safe_default())
         "cors" => middleware::cors(inner, middleware::CorsConfig::permissive())
         "no_store" => middleware::cache_control(inner, middleware::CacheControl::no_store())
-        "compress_gzip" => middleware::compress_gzip(inner)
+        "compress_gzip" => middleware::compress_gzip(inner, level: gzip_level)
         "safe_defaults" => middleware::safe_defaults(inner)
         other => return Err(errors::new(f"no middleware is named `{other}`; the names are {settings::MIDDLEWARE.join(", ")}"))
     })
@@ -969,9 +1001,9 @@ mod tests {
     #[test]
     fn every_listed_middleware_wraps_a_handler() -> Result<(), errors::Error> {
         for name in crate::settings::MIDDLEWARE {
-            assert(crate::wrap(Handler { site: Frozen::new(site()?), static_dirs: #[] }, name).is_ok(), name)
+            assert(crate::wrap(Handler { site: Frozen::new(site()?), static_dirs: #[] }, name, 6).is_ok(), name)
         }
-        assert(crate::wrap(Handler { site: Frozen::new(site()?), static_dirs: #[] }, "gzip").is_err())
+        assert(crate::wrap(Handler { site: Frozen::new(site()?), static_dirs: #[] }, "gzip", 6).is_err())
         Ok(())
     }
 

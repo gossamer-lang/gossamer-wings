@@ -26,6 +26,9 @@ pub struct Server {
     /// (`["request_id", "security_headers"]`); none unless listed. See
     /// `MIDDLEWARE` for the names.
     pub middleware: Vec<String> = #[]
+    /// How hard `compress_gzip` compresses, from 1 (least CPU per response) to
+    /// 9 (smallest body).
+    pub gzip_level: i64 = 6
     /// Reverse proxies whose forwarded headers are trusted for the client's
     /// address and the site's URL: addresses or prefixes (`"10.0.0.0/8"`).
     pub trusted_proxies: Vec<String> = #[]
@@ -313,6 +316,9 @@ pub fn parse(text: String, vars: Map<String, String>) -> Result<Settings, errors
             return Err(errors::new(f"settings.toml: [server] middleware: no middleware is named `{name}`; the names are {MIDDLEWARE.join(", ")}"))
         }
     }
+    if !(1..=9).contains(settings.server.gzip_level) {
+        return Err(errors::new(f"settings.toml: [server] gzip_level is {settings.server.gzip_level}; it is 1 to 9"))
+    }
     if !#["cookie", "database"].contains(settings.sessions.store) {
         return Err(errors::new(f"settings.toml: [sessions] store is `{settings.sessions.store}`; it is cookie or database"))
     }
@@ -556,6 +562,16 @@ mod tests {
         assert_eq(s.server.middleware, #["request_id", "security_headers"])
         let unknown = parse("[server]\nmiddleware = [\"gzip\"]\n", {})
         assert(unknown.is_err_and(|e| e.message().contains("gzip") && e.message().contains("request_id")))
+        Ok(())
+    }
+
+    #[test]
+    fn gzip_level_is_a_level_gzip_has() -> Result<(), errors::Error> {
+        assert_eq(parse("", {})?.server.gzip_level, 6)
+        assert_eq(parse("", { "GOSWINGS_SERVER_GZIP_LEVEL": "1" })?.server.gzip_level, 1)
+        for level in [0, 10] {
+            assert(parse(f"[server]\ngzip_level = {level}\n", {}).is_err_and(|e| e.message().contains("gzip_level")))
+        }
         Ok(())
     }
 

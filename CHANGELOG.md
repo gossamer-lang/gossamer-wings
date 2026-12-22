@@ -1,12 +1,13 @@
 # Changelog
 
-## 0.2.0 - Faster routing and Gossamer 0.94.0
+## 0.2.0 - Faster routing and Gossamer 0.94.1
 
-- A request for a route with captures (`posts/{id}`) costs far less: only routes that can match its first path segment are tried, and captures are built only for the route that answers.
+- A request costs far less to route: a route without captures or a policy answers straight from the route table, a route with captures (`posts/{id}`) is looked for only among the routes that can match its first path segment, and the error pages, upgrades, and policy checks no longer weigh on a request that needs none of them.
+- `[server] gzip_level` (or `GOSWINGS_SERVER_GZIP_LEVEL`) sets how hard the `compress_gzip` observer compresses, from 1 (fastest) to 9 (smallest). It is 6 unless set, which favors small responses.
 - Fixed: in a project that is not a Wings site, such as the Wings repository, `wings mcp`, `wings help`, and any command `wings` did not know ran the project's program with that command. When that program was `wings` itself, it started copies of itself without end. The site commands now say that the folder is not a Wings site.
 - `wings mcp` in such a project still serves its skill card and settings reference.
 - `wings mcp` lists the development tools while the project does not build; calling one answers the compile error.
-- Requires Gossamer 0.94.0, whose server spreads connections over every core and no longer grows its memory while many clients connect and leave.
+- Requires Gossamer 0.94.1, whose server answers requests with much less CPU, holds little memory for a connection between requests, spreads connections over every core, no longer grows its memory while many clients connect and leave, and keeps a site for the life of the server so requests on different cores no longer update reference counts they share.
 
 ## 0.1.2 - Gossamer 0.93.5
 

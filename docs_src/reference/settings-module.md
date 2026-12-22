@@ -23,6 +23,7 @@ pub struct Server
 | `debug: bool = false` | Development mode: templates are reloaded on every render, and error pages show what failed. |
 | `max_body_bytes: i64 = 10_485_760` | The largest request body accepted, in bytes. |
 | `middleware: Vec<String> = #[]` | The middleware every request goes through, outermost first (`["request_id", "security_headers"]`); none unless listed. See `MIDDLEWARE` for the names. |
+| `gzip_level: i64 = 6` | How hard `compress_gzip` compresses, from 1 (least CPU per response) to 9 (smallest body). |
 | `trusted_proxies: Vec<String> = #[]` | Reverse proxies whose forwarded headers are trusted for the client's address and the site's URL: addresses or prefixes (`"10.0.0.0/8"`). |
 | `base_url: String = ""` | The site's address for links used outside the site: emailed links, feeds, and sitemaps (`https://example.com`). If empty, it is taken from each request. |
 

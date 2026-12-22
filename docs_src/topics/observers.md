@@ -59,6 +59,11 @@ middleware = ["request_id", "security_headers", "compress_gzip"]
 | `compress_gzip` | Gzips a body of 1 KiB or more for a client that accepts gzip, and marks responses `Vary: Accept-Encoding` |
 | `safe_defaults` | Strict security headers, HSTS and a request id in one |
 
+`[server] gzip_level` sets how hard `compress_gzip` compresses, from 1 to 9. The
+default, 6, sends small bodies. A lower level spends less CPU on each response
+and sends a larger one: for a JSON list of a few KiB, level 1 takes about half
+the CPU time and its body is about a tenth larger.
+
 Nothing is on unless it is listed, even in debug mode. An unknown name stops
 the site at startup. For something only some routes need, use a
 [route policy](urls.md#route-policies), which costs nothing on the other

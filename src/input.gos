@@ -232,7 +232,12 @@ fn from_text(kinds: Vec<(String, String)>, name: String, text: String) -> Result
 
 // The request's media type, without parameters, lowercase.
 fn content_type(r: http::Request) -> String {
-    r.header_value("content-type").split(";").first().unwrap_or("").trim().to_lowercase()
+    let value = r.header_value("content-type")
+    // Most requests send none, or the plain spelling of one decoded here.
+    if value == "" || value == JSON || value == FORM {
+        return value
+    }
+    value.split(";").first().unwrap_or("").trim().to_lowercase()
 }
 
 #[cfg(test)]

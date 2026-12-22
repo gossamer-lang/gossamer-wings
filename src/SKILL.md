@@ -47,7 +47,8 @@ An app reads its own section with `settings::section::<T>(ctx.settings(), "blog"
 
 `[server] middleware = ["request_id", "security_headers"]` wraps the whole
 site in `std::http` middleware, outermost first. Nothing is on unless listed,
-debug mode included. Prefer a route policy (section 4) for what only some
+debug mode included. `gzip_level` (1 to 9, default 6) sets how hard
+`compress_gzip` compresses. Prefer a route policy (section 4) for what only some
 routes need.
 
 ## 4. Routes

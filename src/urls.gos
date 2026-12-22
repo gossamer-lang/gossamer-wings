@@ -462,6 +462,31 @@ impl Urls {
         if r.name != "" { r.name } else { r.pattern }
     }
 
+    /// The index of the route without captures that answers `method` at
+    /// `path`, as `resolve` finds it first; -1 when none does, and the path
+    /// may still match a route that captures.
+    pub fn direct_route(&self, method: String, path: String) -> i64 {
+        if let Some(views) = self.direct.get(path) {
+            for d in views {
+                if takes(d.method, method) {
+                    return d.index
+                }
+            }
+        }
+        -1
+    }
+
+    /// The view of the route at `index`.
+    pub fn view_at(&self, index: i64) -> Option<View> {
+        self.routes[index].view
+    }
+
+    /// Whether the route at `index` from `Match::Found` has a plan. Asking first
+    /// spares a route without one the copy `plan` answers.
+    pub fn has_plan(&self, index: i64) -> bool {
+        self.planned[index]
+    }
+
     /// The plan of the route at `index` from `Match::Found`.
     pub fn plan(&self, index: i64) -> Option<RoutePlan> {
         if !self.planned[index] { return None }
@@ -687,7 +712,7 @@ mod tests {
         let parts = super::path_parts(path)
         for i in 0..routes.len() {
             let listed, pattern = routes[i]
-            if super::takes(listed, method) && super::fits(super::compile(pattern).unwrap(), parts) {
+            if super::takes(listed, method) && super::fits(super::compile(pattern).expect("the test patterns compile"), parts) {
                 return Some(i)
             }
         }
@@ -743,6 +768,32 @@ mod tests {
         let reached = [("GET", "/", 0), ("GET", "/pipeline", 1), ("POST", "/pipeline", 2), ("HEAD", "/a/b", 3), ("PUT", "/blog/", 4), ("GET", "/live", 6)]
         for (method, at, index) in reached {
             assert_eq(index_of(urls.resolve(method, at)), Some(index), f"{method} {at}")
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_route_names_the_route_resolve_finds_without_captures() -> Result<(), errors::Error> {
+        let urls = compile_all(#[
+            get("", ok, name: "home")
+            get("pipeline", ok)
+            post("pipeline", ok)
+            get("a/b", ok)
+            path("blog/", ok)
+            get("{page}", ok)
+        ])?
+        let paths = [("GET", "/"), ("GET", "/pipeline"), ("POST", "/pipeline"), ("HEAD", "/a/b"), ("PUT", "/blog/"), ("GET", "/about"), ("DELETE", "/pipeline"), ("GET", "/x/y")]
+        for (method, at) in paths {
+            let direct = urls.direct_route(method, at)
+            let resolved = urls.resolve(method, at)
+            match found(resolved) {
+                // A path without captures is the one the table answers.
+                Some(captures) if captures.is_empty() => {
+                    assert_eq(Some(direct), index_of(urls.resolve(method, at)), f"{method} {at}")
+                    assert(urls.view_at(direct).is_some(), f"{method} {at} has a view")
+                }
+                _ => assert_eq(direct, -1, f"{method} {at}")
+            }
         }
         Ok(())
     }
