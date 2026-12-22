@@ -19,6 +19,12 @@ them, in the select's order. `paginate::number(r)` reads `?page=`. A missing
 or invalid number means the first page, and a number past the end shows the
 last.
 
+Each row is on exactly one page when no two rows share a place in the order, as
+with `id`. For a column that can repeat, terndb keeps equal rows in the order
+they were added. PostgreSQL gives them no order, so one can show on two pages
+and another on none: there, end the order with the key,
+`.order_by_desc("published").order_by_desc("id")`. terndb sorts by one column.
+
 `paginate::of(items, number, per_page)` pages a list the view already has.
 `paginate::page(items, count, number, per_page)` builds a page around items
 the view made, such as summaries of the rows a query read.

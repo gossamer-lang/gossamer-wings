@@ -984,6 +984,7 @@ fn list_view(config: Config, r: http::Request, ctx: Ctx) -> Result<http::Respons
 
 fn listing(config: Config, r: http::Request, ctx: Ctx, s: Shown, w: Words, conn: &mut db::Db, error: String) -> Result<http::Response, HttpError> {
     let columns = s.listed()
+    let d = conn.dialect()
     let mut q = query::select(s.name())
     if !may_all(ctx, s, "view") {
         q = q.where_eq(s.display.owner, user(ctx).id)
@@ -996,9 +997,15 @@ fn listing(config: Config, r: http::Request, ctx: Ctx, s: Shown, w: Words, conn:
     let sort_column = wanted.trim_start_matches('-')
     if s.table.columns.any(|c| c.name == sort_column) {
         q = if descending { q.order_by_desc(sort_column) } else { q.order_by(sort_column) }
+        // Rows equal in the sorted column need an order between them, so each
+        // is on exactly one page. terndb sorts by a single column and keeps
+        // such rows in the order they were added.
+        let key = s.key_name()
+        if key != "" && key != sort_column && d.name != "terndb" {
+            q = q.order_by(key)
+        }
     }
     let search = query_value(r, "q").trim()
-    let d = conn.dialect()
     let searchable = !s.display.search.is_empty() && (d.ilike != "" || d.caps.like) && (d.caps.or || s.display.search.len() == 1)
     if search != "" && searchable {
         let op = if d.ilike != "" { Op::ILike } else { Op::Like }

@@ -166,6 +166,24 @@ fn the_list_searches_filters_sorts_and_pages() -> Result<(), errors::Error> {
 }
 
 #[test]
+fn rows_equal_in_the_sorted_column_are_each_on_one_page() -> Result<(), errors::Error> {
+    let mut c = site()?
+    superuser(&mut c)?
+    for title in ["Apple", "Banana", "Cherry"] {
+        assert_eq(add_post(&mut c, title, "5", true).status, 303, title)
+    }
+    // PostgreSQL moves a changed row, so the order rows are stored in is no
+    // longer the order they were added in.
+    assert_eq(c.post("/admin/posts/1/", #[("title", "Apple"), ("body", "changed"), ("views", "5"), ("published", "1"), ("at", "2026-07-01T14:30")]).status, 303)
+    let shown = |body: String| ["Apple", "Banana", "Cherry"].filter(|t| body.contains(t))
+    assert_eq(shown(c.get("/admin/posts/?o=-views").body), #["Apple", "Banana"])
+    assert_eq(shown(c.get("/admin/posts/?o=-views&page=2").body), #["Cherry"])
+    assert_eq(shown(c.get("/admin/posts/?o=views").body), #["Apple", "Banana"])
+    assert_eq(shown(c.get("/admin/posts/?o=views&page=2").body), #["Cherry"])
+    Ok(())
+}
+
+#[test]
 fn staff_need_a_permission_for_each_table_and_action() -> Result<(), errors::Error> {
     let mut c = site()?
     let mut conn = c.db()?

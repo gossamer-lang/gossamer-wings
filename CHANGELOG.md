@@ -7,6 +7,7 @@
 - Fixed: in a project that is not a Wings site, such as the Wings repository, `wings mcp`, `wings help`, and any command `wings` did not know ran the project's program with that command. When that program was `wings` itself, it started copies of itself without end. The site commands now say that the folder is not a Wings site.
 - `wings mcp` in such a project still serves its skill card and settings reference.
 - `wings mcp` lists the development tools while the project does not build; calling one answers the compile error.
+- Fixed: on PostgreSQL, the admin's list sorted by a column in which rows are equal could show a row on two pages and leave another out. Such rows are now ordered by their key.
 - Requires Gossamer 0.94.1, whose server answers requests with much less CPU, holds little memory for a connection between requests, spreads connections over every core, no longer grows its memory while many clients connect and leave, and keeps a site for the life of the server so requests on different cores no longer update reference counts they share.
 
 ## 0.1.2 - Gossamer 0.93.5

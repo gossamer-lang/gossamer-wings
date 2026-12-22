@@ -161,7 +161,10 @@ fn post_detail(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError>
 - Pages of a long list: `paginate::query::<Post>(&mut ctx.db()?, select, paginate::number(r), 20)?`
   (or `paginate::of::<T>(items, number, per_page)?`) answers a `Page<T>`:
   `.items`, `.links` (`.number`, `.current`, `.gap`), `.has_next`, `.next`,
-  `.has_previous`, `.previous`, `.count`.
+  `.has_previous`, `.previous`, `.count`. On PostgreSQL, end the order of a
+  column that repeats with the key (`.order_by_desc("published").order_by_desc("id")`),
+  so each row is on one page; terndb sorts by one column and keeps equal rows
+  in the order they were added.
 - Times: store instants (`DateTime`); show them with
   `timezone::show(ctx, r, t, "%d %B %Y %H:%M")?` and read form input with
   `timezone::parse(ctx, r, layout, text)?`, both in `[time] zone` or the zone

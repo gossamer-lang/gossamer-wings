@@ -64,15 +64,21 @@ fn day(note: Note, locale: String) -> Result<String, errors::Error> {
     Ok(i18n::long_date(time::Time::from_unix_ms(note.created).civil()?, locale))
 }
 
+// Every note, newest first. Ids grow as notes are added, and no two notes
+// share one, so each note has one place in the list.
+fn newest_first() -> query::Query {
+    query::select("notes").order_by_desc("id")
+}
+
 fn newest(ctx: Ctx) -> Result<Vec<Note>, errors::Error> {
     let mut db = ctx.db()?
-    sqlx::all::<Note>(&mut db, query::select("notes").order_by_desc("created").limit(50))
+    sqlx::all::<Note>(&mut db, newest_first().limit(50))
 }
 
 fn index(r: http::Request, ctx: Ctx, text: Catalogs, typed: form::Form<NewNote>) -> Result<http::Response, HttpError> {
     let locale = wings::i18n::locale(ctx, r)
     let mut db = ctx.db()?
-    let page = paginate::query::<Note>(&mut db, query::select("notes").order_by_desc("created"), paginate::number(r), PER_PAGE)?
+    let page = paginate::query::<Note>(&mut db, newest_first(), paginate::number(r), PER_PAGE)?
     let mut lines: Vec<Line> = #[]
     for note in page.items {
         lines.push(Line { title: note.title, url: ctx.reverse(NOTE, [("id", f"{note.id}")])?, author: note.author, day: day(note, locale)? })

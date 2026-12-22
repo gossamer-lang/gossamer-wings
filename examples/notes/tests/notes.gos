@@ -3,6 +3,8 @@
 // `WINGS_TEST_POSTGRES_URL` names.
 use {
     std::errors
+    sqlx
+    sqlx::query
     notes
     wings::{admin, auth, i18n, media, settings, test}
 }
@@ -74,5 +76,19 @@ fn the_notes_are_paged_listed_for_search_engines_and_kept_by_staff() -> Result<(
     sign_in(&mut c, "root", "a long root password")
     let listed = c.get("/admin/notes/?q=note 2")
     assert(listed.status == 200 && listed.body.contains("Note 21") && !listed.body.contains(">Note 3<"), listed.body)
+    Ok(())
+}
+
+#[test]
+fn notes_of_the_same_moment_are_listed_newest_first() -> Result<(), errors::Error> {
+    let mut c = visitor()?
+    let mut db = c.db()?
+    for i in 1..=21 {
+        let _ = sqlx::insert(&mut db, query::insert("notes").set("title", f"Note {i}").set("body", "").set("author", "ada").set("created", 1_000))?
+    }
+    let first = c.get("/").body
+    assert(first.contains(">Note 21<") && first.contains(">Note 2<") && !first.contains(">Note 1<"), first)
+    let second = c.get("/?page=2").body
+    assert(second.contains(">Note 1<") && !second.contains(">Note 2<"), second)
     Ok(())
 }
