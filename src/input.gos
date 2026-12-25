@@ -2,7 +2,7 @@ use {
     std::{http, http::form}
     std::encoding::json
     web::mcp
-    crate::views::HttpError
+    crate::views::{Ctx, HttpError}
 }
 
 const JSON: String = "application/json"
@@ -19,11 +19,11 @@ pub struct Fields<In> {
     /// which a request's values replace; `None` if a field's type or key can
     /// only be read by `decode_document`.
     start: Option<String>
-    /// An `In` copied for a request that sets every field, overwriting all of
-    /// it. A request that leaves a field out decodes `start` instead, since a
-    /// default can be a call (`token: String = uuid::v4()`) that must run for
-    /// each request.
-    sample: Option<In>
+    /// Empty, or one `In` copied for a request that sets every field,
+    /// overwriting all of it. A request that leaves a field out decodes
+    /// `start` instead, since a default can be a call
+    /// (`token: String = uuid::v4()`) that must run for each request.
+    samples: Vec<In>
 }
 
 /// The JSON Schema of `In` as a request fills it: a field with a default, or
@@ -49,7 +49,7 @@ pub fn fields_of<In>() -> Fields<In> {
         }
     }
     if !direct {
-        return Fields { kinds, required: #[], start: None, sample: None }
+        return Fields { kinds, required: #[], start: None, samples: #[] }
     }
     // Only the decoder knows which fields have a default, so each field is
     // left out in turn; the ones the decoder cannot do without are required.
@@ -59,9 +59,13 @@ pub fn fields_of<In>() -> Fields<In> {
     let start = object_text(required)
     let required = required.map(|(name, _)| name)
     if !keeps_names::<In>(start) {
-        return Fields { kinds, required, start: None, sample: None }
+        return Fields { kinds, required, start: None, samples: #[] }
     }
-    Fields { kinds, required, start: Some(start), sample: sample_of::<In>(start) }
+    let samples = match sample_of::<In>(start) {
+        Some(sample) => #[sample]
+        None => #[]
+    }
+    Fields { kinds, required, start: Some(start), samples }
 }
 
 // The `In` that `start` decodes to, if writing to a copy leaves the original
@@ -70,7 +74,7 @@ pub fn fields_of<In>() -> Fields<In> {
 fn sample_of<In>(start: String) -> Option<In> {
     let sample = json::decode::<In>(start).ok()?
     let texts = typeInfo::<In>().map(|(name, ty)| (name, if ty.contains("bool") { "true" } else { "1" }))
-    let written = overwrite::<In>(sample, texts, http::Request { method: "GET", path: "/" }, |_name| true)?
+    let written = overwrite::<In>(sample, texts, http::Request { method: "GET", path: "/" }, true, #[])?
     if json::encode(sample).ok()? == json::encode(written).ok()? { None } else { Some(sample) }
 }
 
@@ -125,39 +129,97 @@ pub fn decode<In>(r: http::Request, params: Vec<(String, String)>, fields: Froze
     decode_document::<In>(r, params, fields.kinds, content)
 }
 
+/// The response of `view` to the `In` that `decode` reads from `r`, or the 400
+/// that says why `r` does not fit.
+pub fn answer_with<In>(view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>, r: http::Request, ctx: Ctx, fields: Frozen<Fields<In>>) -> Result<http::Response, HttpError> {
+    // A request that names every field in its path and query fills a copy of
+    // the sample where it lies, with no document or `Option` built for it.
+    if !fields.samples.is_empty() && text_only(r) {
+        let mut input = fields.samples[0]
+        if fill::<In>(&mut input, ctx.params, r, true, #[]) {
+            return view(r, input, ctx)
+        }
+    }
+    view(r, decode::<In>(r, ctx.params, fields)?, ctx)
+}
+
+// Whether `r` has no JSON or form body for `decode` to read fields from.
+fn text_only(r: http::Request) -> bool {
+    // Without a media type the body is the view's, whatever it holds.
+    if r.header_value("content-type") == "" {
+        return true
+    }
+    let content = if r.body == "" { "" } else { content_type(r) }
+    content != JSON && content != FORM
+}
+
 // `In` with each field parsed from its text in the captures or the query.
 // `None` if a required field is missing or a value does not parse;
 // `decode_document` then writes the 400 message.
 fn decode_text<In>(params: Vec<(String, String)>, r: http::Request, fields: Frozen<Fields<In>>) -> Option<In> {
-    if let Some(sample) = fields.sample && let Some(value) = overwrite::<In>(sample, params, r, |_name| true) {
-        return Some(value)
+    if !fields.samples.is_empty() {
+        let mut value = fields.samples[0]
+        if fill::<In>(&mut value, params, r, true, #[]) {
+            return Some(value)
+        }
     }
-    overwrite::<In>(json::decode::<In>(fields.start?).ok()?, params, r, |name| fields.required.contains(name))
+    overwrite::<In>(json::decode::<In>(fields.start?).ok()?, params, r, false, fields.required)
 }
 
 // `base` with each field found in the captures or the query of `r` parsed from
-// its text. `None` if a required field is missing or a value does not parse.
-fn overwrite<In>(base: In, params: Vec<(String, String)>, r: http::Request, required: Fn(String) -> bool) -> Option<In> {
+// its text. `None` where `fill` answers false.
+fn overwrite<In>(base: In, params: Vec<(String, String)>, r: http::Request, every: bool, required: Vec<String>) -> Option<In> {
     let mut value = base
+    if fill::<In>(&mut value, params, r, every, required) { Some(value) } else { None }
+}
+
+// Parses each field of `value` found in the captures or the query of `r` from
+// its text. False if a value does not parse, or if a field is missing that
+// `every` or `required` asks for.
+fn fill<In>(value: &mut In, params: Vec<(String, String)>, r: http::Request, every: bool, required: Vec<String>) -> bool {
     for (name, ty) in typeInfo::<In>() {
         match text_of(params, r, name) {
-            None => if required(name) { return None }
+            None => if every || required.contains(name) { return false }
             Some(text) => match ty {
-                "i64" => field_of(value, name) = text.to_i64()?
-                "i32" => field_of(value, name) = text.to_i32()?
-                "f64" => field_of(value, name) = finite(text)?
-                "bool" => field_of(value, name) = text.to_bool()?
+                "i64" => {
+                    let Some(number) = text.to_i64() else { return false }
+                    field_of(value, name) = number
+                }
+                "i32" => {
+                    let Some(number) = text.to_i32() else { return false }
+                    field_of(value, name) = number
+                }
+                "f64" => {
+                    let Some(number) = finite(text) else { return false }
+                    field_of(value, name) = number
+                }
+                "bool" => {
+                    let Some(flag) = text.to_bool() else { return false }
+                    field_of(value, name) = flag
+                }
                 "String" => field_of(value, name) = text
-                "Option<i64>" => field_of(value, name) = Some(text.to_i64()?)
-                "Option<i32>" => field_of(value, name) = Some(text.to_i32()?)
-                "Option<f64>" => field_of(value, name) = Some(finite(text)?)
-                "Option<bool>" => field_of(value, name) = Some(text.to_bool()?)
+                "Option<i64>" => {
+                    let Some(number) = text.to_i64() else { return false }
+                    field_of(value, name) = Some(number)
+                }
+                "Option<i32>" => {
+                    let Some(number) = text.to_i32() else { return false }
+                    field_of(value, name) = Some(number)
+                }
+                "Option<f64>" => {
+                    let Some(number) = finite(text) else { return false }
+                    field_of(value, name) = Some(number)
+                }
+                "Option<bool>" => {
+                    let Some(flag) = text.to_bool() else { return false }
+                    field_of(value, name) = Some(flag)
+                }
                 "Option<String>" => field_of(value, name) = Some(text)
-                _ => return None
+                _ => return false
             }
         }
     }
-    Some(value)
+    true
 }
 
 // The number in `text`. JSON has no NaN or infinity, so neither is accepted.

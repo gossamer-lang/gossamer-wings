@@ -297,7 +297,16 @@ fn page_data(ctx: Ctx, encoded: String) -> Result<json::Value, errors::Error> {
             json::set(&mut page, "user", json::to_value(user)?)
         }
     }
+    allow_no_user(&mut page)
     Ok(page)
+}
+
+/// Makes `.user` empty in a page that has none, so a base template can test
+/// `{{if .user}}` on every page. A page's own `user` field is kept.
+fn allow_no_user(page: &mut json::Value) {
+    if json::get(*page, "user").is_none() {
+        json::set(page, "user", json::Value::Null)
+    }
 }
 
 /// `html` as a page with `status`.
@@ -342,6 +351,7 @@ pub fn error_page(site: Frozen<Site>, r: http::Request, err: HttpError) -> http:
     if site.templates.has(name) {
         let rendered = json::to_value(ErrorPage { status: err.status, message, path }).and_then(|mut page| {
             json::set(&mut page, "static", json::Value::String(site.static_prefix))
+            allow_no_user(&mut page)
             site.templates.render(name, page)
         })
         match rendered {

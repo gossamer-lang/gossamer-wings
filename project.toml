@@ -1,7 +1,7 @@
 [project]
 id = "github.com/gossamer-lang/gossamer-wings"
-version = "0.2.0"
-gossamer-version = "^v0.94.1"
+version = "0.2.1"
+gossamer-version = "^v0.94.3"
 authors = ["Dan Pozmanter"]
 license = "Apache 2.0"
 

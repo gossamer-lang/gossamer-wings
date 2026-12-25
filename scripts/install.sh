@@ -10,7 +10,7 @@
 # Usage: install.sh [FOLDER]    FOLDER is an unpacked release package
 #
 #   PREFIX         where to install (default ~/.local)
-#   WINGS_VERSION  the release to download, such as v0.2.0 (default: the latest)
+#   WINGS_VERSION  the release to download, such as v0.2.1 (default: the latest)
 set -eu
 
 exe=wings

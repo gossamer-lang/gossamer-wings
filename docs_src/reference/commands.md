@@ -13,7 +13,7 @@ description: Every wings command and the commands a Gossamer Wings project's pro
 ### `wings new NAME [--wings PATH]`
 
 Creates a project in the folder `NAME`, which must not exist. The name is
-lowercase letters, digits and `_`, starting with a letter. The project depends
+lowercase letters, digits, `_` and `-`, starting with a letter. The project depends
 on the Wings release the command came with, or on the Wings checkout at
 `PATH`. It writes a random secret key into `settings.toml`.
 

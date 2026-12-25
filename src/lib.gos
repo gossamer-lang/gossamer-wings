@@ -25,7 +25,7 @@ use {
 }
 
 /// The version of Wings.
-pub const VERSION: String = "0.2.0"
+pub const VERSION: String = "0.2.1"
 
 /// The Wings skill card (`src/SKILL.md`), embedded when Wings is built and
 /// served by `wings mcp` as `wings://skill-card`. A missing card fails the
@@ -236,23 +236,24 @@ pub fn handler(site: Site, static_dirs: Vec<String> = #[], static_base: String =
 
 impl http::Handler for Handler {
     fn serve(&self, r: http::Request) -> http::Response {
+        let path = r.path
         // `statics::serve` builds the static base per request; an app with
         // no static folders skips it entirely.
         if !self.static_dirs.is_empty() &&
-            (self.static_base == "" || r.path.starts_with(self.static_base)) &&
+            (self.static_base == "" || path.starts_with(self.static_base)) &&
             let Some(answer) = statics::serve(self.site.settings.statics.url, self.static_dirs, r)
         {
             return answer
         }
         if let Some(endpoint) = self.agents {
-            if r.path == self.site.settings.agents.url {
+            if path == self.site.settings.agents.url {
                 return endpoint.serve(r)
             }
-            if r.path == agents::metadata_path(self.site) {
+            if path == agents::metadata_path(self.site) {
                 return endpoint.metadata(r)
             }
         }
-        self.route(r)
+        self.route(r, path)
     }
 }
 
@@ -265,13 +266,13 @@ impl Handler {
     // Routing reads the site in place, so a request copies it only once, into
     // the context for its view. With no observers, a request builds no events
     // and does not read the clock.
-    fn route(&self, r: http::Request) -> http::Response {
+    fn route(&self, r: http::Request, path: String) -> http::Response {
         if self.site.observers.is_empty() {
             // Most requests are for a route without captures or a policy: it
             // answers with no match to build or plan to check, and without
             // entering `respond`, whose frame covers every other case.
             if !self.site.urls.has_socket_routes() {
-                let index = self.site.urls.direct_route(r.method, r.path)
+                let index = self.site.urls.direct_route(r.method, path)
                 if index >= 0 && !self.site.urls.has_plan(index) && let Some(view) = self.site.urls.view_at(index) {
                     return self.answer(view, r, #[], None, "", false)
                 }
@@ -525,6 +526,11 @@ pub fn agent_key(settings: Settings, apps: Vec<App>, username: String, name: Str
 /// notifying `observers` of each request's events.
 pub fn serve(settings: Settings, apps: Vec<App>, observers: Vec<events::Observer> = #[]) -> Result<(), errors::Error> {
     let mut s = site(settings, apps)?
+    // A live site starts whether or not its database answers yet, so only a
+    // debug site looks.
+    if settings.server.debug {
+        if let Err(e) = report_pending(s, apps) { eprintln(f"wings: {e}") }
+    }
     s.observers = observers
     let handler = handler(s, static_dirs(settings, apps), statics::base(settings.statics.url))
     let secure = tls_listener(settings)?
@@ -656,13 +662,26 @@ fn print_folders(settings: Settings, apps: Vec<App>) -> Result<(), errors::Error
     Ok(())
 }
 
+/// Says how many of the apps' migrations have not run, if any: a table one
+/// creates is missing until it does.
+fn report_pending(s: Site, apps: Vec<App>) -> Result<(), errors::Error> {
+    let Some(p) = s.pool else { return Ok(()) }
+    let mut all: Vec<Migration> = #[]
+    for app in apps { all.extend(app.migrations) }
+    let mut conn = p.acquire()?
+    let waiting = db::pending(&mut conn, all)?.len()
+    if waiting > 0 {
+        let have = if waiting == 1 { "migration has" } else { "migrations have" }
+        println(f"wings: {waiting} {have} not run; run `wings migrate`")
+    }
+    Ok(())
+}
+
 /// Builds the site without serving it, to check that the settings, the
 /// routes, the database, and every template in the apps' folders load.
 pub fn check(settings: Settings, apps: Vec<App>) -> Result<(), errors::Error> {
     let s = site(settings, apps)?
-    if let Some(p) = s.pool {
-        let _ = p.acquire()?
-    }
+    report_pending(s, apps)?
     println(f"wings: {apps.len()} app(s), {s.urls.table().len()} route(s), static files at {s.static_prefix}")
     Ok(())
 }

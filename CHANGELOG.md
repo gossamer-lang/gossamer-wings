@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 - Templates without a signed-in user
+
+- Fixed: a template that asks for `.user`, as in `{{if .user}}`, no longer fails when nobody is signed in, on a route without a session, or on an error page. `.user` is empty there. A page's own `user` field is kept.
+- `wings check`, and `wings run` in debug mode, say how many migrations have not run.
+- `wings new` accepts a name with a hyphen, such as `my-site`.
+- A route with captures (`posts/{id}`) costs less to find: its path is matched where it is, without being split into strings.
+- A typed view (`get_with` and the others) costs less to call when the request names every field of its input in the path and the query.
+- Requires Gossamer 0.94.3, whose server does less work and uses less memory for each request.
+
 ## 0.2.0 - Faster routing and Gossamer 0.94.1
 
 - A request costs far less to route: a route without captures or a policy answers straight from the route table, a route with captures (`posts/{id}`) is looked for only among the routes that can match its first path segment, and the error pages, upgrades, and policy checks no longer weigh on a request that needs none of them.

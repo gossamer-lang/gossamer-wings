@@ -183,6 +183,21 @@ fn split_conninfo_options(text: String) -> (String, Option<String>) {
     (kept.join(" "), options)
 }
 
+/// The ids among `migrations` that have not been applied to `conn`'s database,
+/// which has no table recording them until the first one runs.
+pub fn pending(conn: &mut Db, migrations: Vec<Migration>) -> Result<Vec<String>, errors::Error> {
+    let applied = applied(conn)?
+    Ok(migrations.map(|m| m.id).filter(|id| !applied.contains(id)))
+}
+
+/// The ids of the migrations applied to `conn`'s database.
+pub fn applied(conn: &mut Db) -> Result<Vec<String>, errors::Error> {
+    if conn.query(f"SELECT id FROM {sqlx::migrate::TABLE} LIMIT 1", #[]).is_err() {
+        return Ok(#[])
+    }
+    sqlx::migrate::applied(conn)
+}
+
 /// Applies the pending migrations in the given order, and returns the ids
 /// applied.
 pub fn migrate(settings: Settings, migrations: Vec<Migration>) -> Result<Vec<String>, errors::Error> {

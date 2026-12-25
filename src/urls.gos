@@ -80,13 +80,10 @@ pub fn delete(pattern: String, view: View, name: String = "", policy: Policy = P
 }
 
 // Wraps a view that takes typed input as a plain view: it decodes `In` from
-// the request, responds 400 if that fails, then calls `view`.
+// the request, responds 400 if that fails, and calls `view` otherwise.
 fn typed<In>(view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>) -> View {
     let fields = Frozen::new(input::fields_of::<In>())
-    |r, ctx| {
-        let decoded = input::decode::<In>(r, ctx.params, fields)?
-        view(r, decoded, ctx)
-    }
+    |r, ctx| input::answer_with::<In>(view, r, ctx, fields)
 }
 
 /// A view taking typed input `In` for every method at `pattern`: `In` is
@@ -206,18 +203,24 @@ pub struct Urls {
     /// request path (`/pipeline`, `/blog/`). `resolve` reads these without
     /// splitting the path or copying a `Route`.
     direct: Map<String, Vec<Direct>>
-    /// The routes to try for a path by its first segment, in route order:
-    /// those that start with that segment and those that start with a
-    /// capture. A site's other routes are never looked at.
-    heads: Map<String, Vec<Candidate>>
-    /// The routes to try for every other path: those whose pattern starts
-    /// with a capture or is empty.
-    open: Vec<Candidate>
+    /// Which of `candidates` a path is tried against, by its first segment.
+    /// Every other path is tried against `candidates[OPEN]`.
+    heads: Map<String, i64>
+    /// The routes to try, in route order: those that start with one segment
+    /// and those that start with a capture. `candidates[OPEN]` holds only the
+    /// routes that start with a capture or have an empty pattern.
+    candidates: Vec<Vec<Candidate>>
     /// Whether any route is a `socket` route. If none is, requests never need
     /// their upgrade headers checked: `resolve` runs with `upgrade` set to
     /// false, which keeps the header scan off the hot path.
     sockets: bool
 }
+
+// The list in `Urls.candidates` for a path no pattern names the start of.
+const OPEN: i64 = 0
+
+// The byte between two parts of a path.
+const SLASH: i64 = 47
 
 // What `resolve` needs of a route whose path has no captures: its method, its
 // view, and its index in the table.
@@ -301,18 +304,18 @@ pub fn compile_all(routes: Vec<Route>) -> Result<Urls, errors::Error> {
         if direct.contains_key(key) {
             continue
         }
-        direct[key] = direct_views(routes, matching_routes(routes, compiled, path_parts(key)))
+        direct[key] = direct_views(routes, matching_routes(routes, compiled, key))
     }
-    let heads, open = by_first_segment(routes, compiled)
+    let heads, candidates = by_first_segment(routes, compiled)
     let planned = plans.map(|p| p.is_some())
-    Ok(Urls { routes, compiled, slashed, plans, planned, direct, heads, open, sockets: routes.any(|r| r.method == SOCKET) })
+    Ok(Urls { routes, compiled, slashed, plans, planned, direct, heads, candidates, sockets: routes.any(|r| r.method == SOCKET) })
 }
 
-// The tables `heads` and `open` of `Urls`. An `agent` route is only called as
-// a tool, so it is in neither.
-fn by_first_segment(routes: Vec<Route>, compiled: Vec<Vec<Segment>>) -> (Map<String, Vec<Candidate>>, Vec<Candidate>) {
-    let mut heads: Map<String, Vec<Candidate>> = {}
-    let mut open: Vec<Candidate> = #[]
+// The tables `heads` and `candidates` of `Urls`. An `agent` route is only
+// called as a tool, so it is in neither.
+fn by_first_segment(routes: Vec<Route>, compiled: Vec<Vec<Segment>>) -> (Map<String, i64>, Vec<Vec<Candidate>>) {
+    let mut heads: Map<String, i64> = {}
+    let mut lists: Vec<Vec<Candidate>> = #[#[]]
     for i in 0..routes.len() {
         let r = routes[i]
         if r.method == AGENT { continue }
@@ -324,14 +327,16 @@ fn by_first_segment(routes: Vec<Route>, compiled: Vec<Vec<Segment>>) -> (Map<Str
         let candidate = Candidate { segments: compiled[i], literals, rest, method: r.method, view: r.view, socket: r.socket, index: i }
         if let Some(Segment::Literal(head)) = compiled[i].first() {
             // The first route with this head comes after every open one so far.
-            if !heads.contains_key(head) { heads[head] = open }
-            heads[head].push(candidate)
+            if !heads.contains_key(head) {
+                heads[head] = lists.len()
+                lists.push(lists[OPEN])
+            }
+            lists[heads[head]].push(candidate)
         } else {
-            for head in heads.keys() { heads[head].push(candidate) }
-            open.push(candidate)
+            for at in 0..lists.len() { lists[at].push(candidate) }
         }
     }
-    (heads, open)
+    (heads, lists)
 }
 
 // The views among `candidates`, the routes one path matches, up to the first
@@ -370,26 +375,52 @@ fn literal_path(segments: Vec<Segment>) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// The segments of a request path: its parts between slashes, empty ones
-/// left out.
-fn path_parts(path: String) -> Vec<String> {
-    let mut parts: Vec<String> = #[]
-    for part in path.split("/") {
-        if part != "" { parts.push(part) }
-    }
-    parts
+// Where the part of `path` at or after byte `from` starts, past the slashes
+// before it. A path's parts are the text between its slashes, empty ones left
+// out; the answer is the length of `path` when no part is left.
+fn part_start(path: String, from: i64) -> i64 {
+    let len = path.byte_len()
+    let mut at = from
+    while at < len && path.byte_at(at) == SLASH { at += 1 }
+    at
 }
 
-/// Every route but an `agent` one whose pattern matches `parts`, in order,
+// Where the part of `path` that starts at byte `start` ends.
+fn part_end(path: String, start: i64) -> i64 {
+    let len = path.byte_len()
+    let mut at = start
+    while at < len && path.byte_at(at) != SLASH { at += 1 }
+    at
+}
+
+// The parts of `path` from byte `from` on, joined by single slashes.
+fn rest_from(path: String, from: i64) -> String {
+    let mut parts: Vec<String> = #[]
+    let mut at = from
+    while at < path.byte_len() {
+        let end = part_end(path, at)
+        parts.push(path.substring(at, end))
+        at = part_start(path, end)
+    }
+    parts.join("/")
+}
+
+// Whether the bytes of `path` from `start` to `end` are `text`.
+fn reads(path: String, start: i64, end: i64, text: String) -> bool {
+    if end - start != text.byte_len() { return false }
+    for i in 0..text.byte_len() {
+        if path.byte_at(start + i) != text.byte_at(i) { return false }
+    }
+    true
+}
+
+/// Every route but an `agent` one whose pattern matches `path`, in order,
 /// with what it captures.
-fn matching_routes(routes: Vec<Route>, compiled: Vec<Vec<Segment>>, parts: Vec<String>) -> Vec<(i64, Vec<(String, String)>)> {
+fn matching_routes(routes: Vec<Route>, compiled: Vec<Vec<Segment>>, path: String) -> Vec<(i64, Vec<(String, String)>)> {
     let mut found: Vec<(i64, Vec<(String, String)>)> = #[]
     for i in 0..routes.len() {
-        if routes[i].method == AGENT {
-            continue
-        }
-        if let Some(captures) = match_segments(compiled[i], parts) {
-            found.push((i, captures))
+        if routes[i].method != AGENT && fits(compiled[i], path) {
+            found.push((i, captured(compiled[i], path)))
         }
     }
     found
@@ -409,35 +440,40 @@ impl Urls {
                 }
             }
         }
-        let parts = path_parts(path)
-        let candidates = match parts.first() {
-            Some(head) => self.heads.get(head).unwrap_or(self.open)
-            None => self.open
-        }
-        let mut allowed: Vec<String> = #[]
-        let mut socket_only = false
-        for i in 0..candidates.len() {
-            if !takes_parts(candidates[i].literals, candidates[i].rest, parts) {
+        let first = part_start(path, 0)
+        let list = if first >= path.byte_len() { OPEN } else { self.heads.get(path.substring(first, part_end(path, first))).unwrap_or(OPEN) }
+        for i in 0..self.candidates[list].len() {
+            if !takes_parts(self.candidates[list][i].literals, self.candidates[list][i].rest, path) {
                 continue
             }
-            let c = candidates[i]
-            if c.method == SOCKET {
-                if upgrade && let Some(handler) = c.socket {
-                    return Match::Upgrade(handler, captured(c.segments, parts))
+            if self.candidates[list][i].method == SOCKET {
+                if upgrade && let Some(handler) = self.candidates[list][i].socket {
+                    return Match::Upgrade(handler, captured(self.candidates[list][i].segments, path))
                 }
+                continue
+            }
+            if !upgrade && takes(self.candidates[list][i].method, method) && let Some(view) = self.candidates[list][i].view {
+                return Match::Found(view, captured(self.candidates[list][i].segments, path), self.candidates[list][i].index)
+            }
+        }
+        self.unanswered(list, path, upgrade)
+    }
+
+    // Why no route of `candidates[list]` answers the request at `path`. A
+    // request some route answers never builds this.
+    fn unanswered(&self, list: i64, path: String, upgrade: bool) -> Match {
+        let mut allowed: Vec<String> = #[]
+        let mut socket_only = false
+        for i in 0..self.candidates[list].len() {
+            if !takes_parts(self.candidates[list][i].literals, self.candidates[list][i].rest, path) {
+                continue
+            }
+            if self.candidates[list][i].method == SOCKET {
                 socket_only = true
                 continue
             }
-            if upgrade {
-                continue
-            }
-            if takes(c.method, method) {
-                if let Some(view) = c.view {
-                    return Match::Found(view, captured(c.segments, parts), c.index)
-                }
-            }
-            if !allowed.contains(c.method) {
-                allowed.push(c.method)
+            if !upgrade && !allowed.contains(self.candidates[list][i].method) {
+                allowed.push(self.candidates[list][i].method)
             }
         }
         let methods = allowed
@@ -502,9 +538,8 @@ impl Urls {
     /// The CORS preflight response for `path`, from the first matching route
     /// whose policy sets `cors`.
     pub fn preflight(&self, path: String) -> Option<http::Response> {
-        let parts = path.trim_matches('/').split("/").filter(|p| p != "")
         for i in 0..self.routes.len() {
-            if let Some(plan) = self.plans[i] && let Some(answer) = plan.preflight() && match_segments(self.compiled[i], parts).is_some() {
+            if let Some(plan) = self.plans[i] && let Some(answer) = plan.preflight() && fits(self.compiled[i], path) {
                 return Some(answer)
             }
         }
@@ -591,10 +626,6 @@ impl Urls {
     }
 }
 
-fn match_segments(segments: Vec<Segment>, parts: Vec<String>) -> Option<Vec<(String, String)>> {
-    if fits(segments, parts) { Some(captured(segments, parts)) } else { None }
-}
-
 // Whether the pattern `segments` ends in `{name...}`.
 fn matches_rest(segments: Vec<Segment>) -> bool {
     match segments.last() {
@@ -604,39 +635,47 @@ fn matches_rest(segments: Vec<Segment>) -> bool {
 }
 
 // `fits` for a `Candidate`, comparing its literals where they are.
-fn takes_parts(literals: Vec<String>, rest: bool, parts: Vec<String>) -> bool {
-    let n = literals.len()
-    if parts.len() < n || (parts.len() > n && !rest) { return false }
-    for i in 0..n {
-        if literals[i] != "" && literals[i] != parts[i] { return false }
+fn takes_parts(literals: Vec<String>, rest: bool, path: String) -> bool {
+    let len = path.byte_len()
+    let mut at = part_start(path, 0)
+    for i in 0..literals.len() {
+        if at >= len { return false }
+        let end = part_end(path, at)
+        if literals[i] != "" && !reads(path, at, end, literals[i]) { return false }
+        at = part_start(path, end)
     }
-    true
+    rest || at >= len
 }
 
-// Whether a path of `parts` matches the pattern `segments`.
-fn fits(segments: Vec<Segment>, parts: Vec<String>) -> bool {
-    let mut i = 0
+// Whether `path` matches the pattern `segments`.
+fn fits(segments: Vec<Segment>, path: String) -> bool {
+    let len = path.byte_len()
+    let mut at = part_start(path, 0)
     for segment in segments {
-        if i >= parts.len() { return false }
+        if at >= len { return false }
+        let end = part_end(path, at)
         match segment {
             Segment::Rest(_) => return true
-            Segment::Literal(lit) => if parts[i] != lit { return false }
+            Segment::Literal(lit) => if !reads(path, at, end, lit) { return false }
             Segment::Capture(_) => ()
         }
-        i += 1
+        at = part_start(path, end)
     }
-    i == parts.len()
+    at >= len
 }
 
-// What the pattern `segments` captures of a path of `parts` that fits it.
-fn captured(segments: Vec<Segment>, parts: Vec<String>) -> Vec<(String, String)> {
+// What the pattern `segments` captures of `path`, which fits it.
+fn captured(segments: Vec<Segment>, path: String) -> Vec<(String, String)> {
     let mut captures: Vec<(String, String)> = #[]
+    let mut at = part_start(path, 0)
     for i in 0..segments.len() {
+        let end = part_end(path, at)
         match segments[i] {
-            Segment::Rest(name) => captures.push((name, parts[i..].to_vec().join("/")))
+            Segment::Rest(name) => captures.push((name, rest_from(path, at)))
             Segment::Literal(_) => ()
-            Segment::Capture(name) => captures.push((name, parts[i]))
+            Segment::Capture(name) => captures.push((name, path.substring(at, end)))
         }
+        at = part_start(path, end)
     }
     captures
 }
@@ -709,10 +748,9 @@ mod tests {
     // The first of `routes` in order that takes the request, as the route
     // table is described: tried one by one, with no index.
     fn in_order(routes: Vec<(String, String)>, method: String, path: String) -> Option<i64> {
-        let parts = super::path_parts(path)
         for i in 0..routes.len() {
             let listed, pattern = routes[i]
-            if super::takes(listed, method) && super::fits(super::compile(pattern).expect("the test patterns compile"), parts) {
+            if super::takes(listed, method) && super::fits(super::compile(pattern).expect("the test patterns compile"), path) {
                 return Some(i)
             }
         }
@@ -750,7 +788,7 @@ mod tests {
         bare.routes = #[]
         bare.compiled = #[]
         bare.heads = {}
-        bare.open = #[]
+        bare.candidates = #[#[]]
         bare
     }
 

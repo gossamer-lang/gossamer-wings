@@ -18,7 +18,7 @@ struct's field names. Wings adds values beside them.
 | `.static` | Always | The static files' prefix, such as `/static/3f9a12c4e5b6/` |
 | `.csrf_token` | The route has a session, CSRF check or login | The CSRF token; empty on a route without `csrf` |
 | `.csrf_field` | The route has a session, CSRF check or login | The form field the token goes in, `[csrf] field` |
-| `.user` | Someone is signed in, on a route with a session or login | `.user.id`, `.user.username`, `.user.email`, `.user.is_staff`, `.user.permissions` |
+| `.user` | Always, unless the view's data has a `user` field | Who is signed in, on a route with a session or login: `.user.id`, `.user.username`, `.user.email`, `.user.is_staff`, `.user.permissions`. Empty otherwise, which `{{if .user}}` tests |
 | Each `extra` pair | `render_with`, `render_html` | The value under its name |
 | Each `html` pair | `render_html` | HTML inserted unchanged |
 

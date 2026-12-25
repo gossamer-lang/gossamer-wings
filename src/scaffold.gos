@@ -2,12 +2,16 @@
 // and by the development tools that run them for an agent.
 use std::{crypto::rand, encoding::hex, errors, fs, path, strings}
 
-/// Whether `name` is a valid project or app name: lowercase letters, digits,
+/// Whether `name` is a valid app name: lowercase letters, digits,
 /// and `_`, starting with a letter.
 pub fn valid_name(name: String) -> bool {
     name != "" && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') &&
         name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
 }
+
+/// Whether `name` is a valid project name: an app name that may also hold
+/// `-` after its first letter, as a folder's name often does.
+pub fn valid_project_name(name: String) -> bool { valid_name(name.replace("-", "_")) }
 
 /// Writes `text` to `rel` under `root` as a text file ending in a newline.
 fn write(root: String, rel: String, text: String) -> Result<(), errors::Error> {
@@ -22,8 +26,8 @@ fn write(root: String, rel: String, text: String) -> Result<(), errors::Error> {
 /// Creates a new project `name` in the folder `root`, which must not exist,
 /// that depends on Wings through `dependency`, a TOML dependency value.
 pub fn new_project(root: String, name: String, dependency: String) -> Result<(), errors::Error> {
-    if !valid_name(name) {
-        return Err(errors::new(f"{name}: a project name is lowercase letters, digits, and _, starting with a letter"))
+    if !valid_project_name(name) {
+        return Err(errors::new(f"{name}: a project name is lowercase letters, digits, _, and -, starting with a letter"))
     }
     if fs::exists(root) {
         return Err(errors::new(f"{root} already exists"))
@@ -32,7 +36,7 @@ pub fn new_project(root: String, name: String, dependency: String) -> Result<(),
     [project]
     id = "example.com/{name}"
     version = "0.1.0"
-    gossamer-version = "^v0.94.1"
+    gossamer-version = "^v0.94.3"
 
     # The database is chosen while compiling. The wings command turns on the
     # feature [database] driver in settings.toml names; terndb needs none.
@@ -261,6 +265,19 @@ mod tests {
         assert(!fs::exists(path::join(root, "CLAUDE.md")))
         assert(read(root, "project.toml")?.contains("{ path = \"/wings\" }"))
         assert(new_project(root, "demo", "{ path = \"/wings\" }").is_err(), "an existing folder is refused")
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_name_may_hold_a_hyphen() -> Result<(), errors::Error> {
+        let dir = fs::TempDir::new("wings-hyphen")?
+        let root = path::join(dir.path(), "my-site")
+        new_project(root, "my-site", "{ path = \"/wings\" }")?
+        assert(read(root, "project.toml")?.contains("id = \"example.com/my-site\""))
+        for bad in ["", "-site", "My-site", "my site", "my/site"] {
+            assert(!super::valid_project_name(bad), bad)
+        }
+        assert(!super::valid_name("my-app"), "an app's name is a module's")
         Ok(())
     }
 

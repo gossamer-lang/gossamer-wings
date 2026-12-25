@@ -259,20 +259,15 @@ fn all_migrations(apps: Vec<App>) -> Vec<migrate::Migration> {
 
 fn migrations(settings: Settings, apps: Vec<App>) -> Result<json::Value, errors::Error> {
     let ids = all_migrations(apps).map(|m| m.id)
-    // A database with no migrations has no table recording them, and a folder
-    // not yet created is empty: in both, nothing has been applied.
+    // Nothing has been applied to a database whose folder is not yet created.
     let applied = match db::open_read_only(settings) {
-        Ok(mut conn) => if has_migration_table(&mut conn) { migrate::applied(&mut conn)? } else { #[] }
+        Ok(mut conn) => db::applied(&mut conn)?
         Err(_) => #[]
     }
     Ok(object(#[
         ("applied", json::Value::Array(applied.map(|id| json::Value::String(id))))
         ("pending", json::Value::Array(ids.filter(|id| !applied.contains(id)).map(|id| json::Value::String(id))))
     ]))
-}
-
-fn has_migration_table(conn: &mut db::Db) -> bool {
-    conn.query(f"SELECT id FROM {migrate::TABLE} LIMIT 1", #[]).is_ok()
 }
 
 fn migrate_all(settings: Settings, apps: Vec<App>) -> Result<json::Value, errors::Error> {

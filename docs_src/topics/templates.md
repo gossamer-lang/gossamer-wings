@@ -116,10 +116,10 @@ Functions:
 |---|---|---|
 | `.static` | Every page | The prefix static files are served under, such as `/static/3f9a12c4e5b6/` |
 | `.csrf_token`, `.csrf_field` | A route with `csrf` | The token, and the form field it goes in |
-| `.user` | A route with a session or a login, when someone is signed in | `.user.username`, `.user.email`, `.user.is_staff`, `.user.id` |
+| `.user` | Every page | Who is signed in, on a route with a session or a login: `.user.username`, `.user.email`, `.user.is_staff`, `.user.id`. Empty otherwise, which `{{if .user}}` tests |
 
 `i18n::render` adds `.t`, `.locale` and `.locales` ([Languages](i18n.md)).
-Error pages get `.status`, `.message`, `.path` and `.static`.
+Error pages get `.status`, `.message`, `.path`, `.static` and an empty `.user`.
 [Template data](../reference/template-data.md) lists them all.
 
 ## Missing Fields

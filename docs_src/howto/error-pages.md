@@ -31,7 +31,8 @@ An error page gets:
 | `.path` | The requested path |
 | `.static` | The static files' prefix |
 
-An error page has no session, so it gets no `.user` or `.csrf_token`.
+An error page has no session, so its `.user` is empty, which `{{if .user}}`
+tests, and it gets no `.csrf_token` or `.csrf_field`.
 
 ## 2. See It
 
