@@ -62,7 +62,7 @@ A compiled route table: which route matches a request's path and method, and eac
 | `documented(&self) -> Vec<RouteDoc>` | Every route reachable over HTTP (not `socket` or `agent` routes), in table order, as the OpenAPI document describes them. |
 | `agents(&self) -> Vec<AgentRoute>` | Every `agent` route, in table order. |
 | `captures_of(&self, name: String) -> Vec<String>` | The names of the captures in the pattern of the route named `name`, in order; empty when no route has that name. |
-| `reverse(&self, name: String, args: [(String, String)] = []) -> Result<String, errors::Error>` | The URL of the route named `name`, with its captures filled from `args`. An unknown name, or a capture missing from `args`, is an error. |
+| `reverse(&self, name: String, args: [(String, String)] = []) -> Result<String, errors::Error>` | The URL of the route named `name`, with its captures filled from `args`. An unknown name, or a capture whose value is missing from `args` or holds no segment, is an error. |
 | `table(&self) -> Vec<(String, String, String)>` | `(method, pattern, name)` of every route, in the order they match. |
 
 ### `Match`

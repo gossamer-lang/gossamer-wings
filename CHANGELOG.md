@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.2 - Fixes for routes, sessions and password resets
+
+- Fixed: a route's captures are decoded, so `/tags/hello%20world` gives `tags/{tag}` the text `hello world`, and `reverse` with that text gives the path back. A typed view's fields are decoded the same way.
+- Fixed: a percent-encoded path reaches the route it spells: `/caf%C3%A9` matches the pattern `café`.
+- Fixed: `reverse` with an empty value for a capture is an error. It built a URL such as `/files/` that no route answers, since a capture never matches nothing.
+- Fixed: with sessions in the database, two requests of one visitor that saved the session at the same moment could leave one of them with a 500.
+- Fixed: a new password chosen from a mailed reset link no longer signs in a user who has an authenticator app until they enter its code.
+- A new password ends the user's other reset links.
+- Fixed: a reset mail goes to the account with that email address even when another account's username is spelled like it.
+- Fixed: a route's `max_body_bytes` counts the body's bytes. An upload that is not text was counted as up to three times its size, and refused with a 413 under the limit.
+- Fixed: a template's own `user` field is kept when someone is signed in, as it already was when nobody is.
+- Fixed: a page cached by `cache::page` and first asked for with `HEAD` is kept as the answer to a `GET`: the view runs as for a `GET`.
+- Expired sessions in the database, expired reset links, and sign-in codes nobody entered are removed; they used to stay in their tables. `sessions::remove_expired` removes expired sessions on request.
+- `wings startapp` refuses a name that cannot be a module, such as `fn`, `main`, or `wings`, instead of writing an app the project cannot build.
+- A 405 lists `HEAD` in `Allow` beside `GET`.
+- A typed view answers `?x=nan` or `?x=inf` for a number with a 400 that names the value, not `found null`.
+- The admin says `1 row` and `1 byte`, in every language it speaks. A list's count is `.count_text` in `admin/list.html`.
+- A page's links cost the same to build however many pages the list has.
+
 ## 0.2.1 - Templates without a signed-in user
 
 - Fixed: a template that asks for `.user`, as in `{{if .user}}`, no longer fails when nobody is signed in, on a route without a session, or on an error page. `.user` is empty there. A page's own `user` field is kept.

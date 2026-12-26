@@ -99,7 +99,10 @@ impl RoutePlan {
     /// The response to a request the policy refuses before its view runs:
     /// the rate limiter's 429, or a 413 for a body over the limit.
     pub fn check(&self, r: http::Request) -> Option<Result<http::Response, HttpError>> {
-        if self.max_body_bytes > 0 && r.body.byte_len() > self.max_body_bytes {
+        // `body` is the bytes read as text, which is longer than they are
+        // where they are not UTF-8.
+        let size = if r.raw_body.is_empty() { r.body.byte_len() } else { r.raw_body.len() }
+        if self.max_body_bytes > 0 && size > self.max_body_bytes {
             return Some(Err(HttpError { status: 413, message: "request body too large" }))
         }
         if let Some(gate) = self.gate {
@@ -239,6 +242,11 @@ mod tests {
             Some(Err(e)) => assert_eq(e.status, 413)
             _ => assert(false, "a body over the limit is refused")
         }
+        // The server reads each byte that is not UTF-8 as a replacement
+        // character, three bytes of text.
+        let binary = |raw_body: Vec<u8>| http::Request { method: "POST", path: "/", query: "", headers: #[], body: "\u{FFFD}".repeat(raw_body.len()), raw_body }
+        assert(plan.check(binary(#[255u8, 254u8, 253u8, 252u8])).is_none(), "a body is measured in its bytes")
+        assert(plan.check(binary(#[255u8, 254u8, 253u8, 252u8, 251u8])).is_some())
         Ok(())
     }
 

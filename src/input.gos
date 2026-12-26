@@ -286,7 +286,7 @@ fn from_text(kinds: Vec<(String, String)>, name: String, text: String) -> Result
     let kind = kinds.iter().find(|(k, _)| k == name).map(|(_, kind)| kind).unwrap_or("")
     Ok(match kind {
         "integer" => json::Value::Int(text.to_i64().ok_or_else(|| HttpError::bad_request(f"{name}: expected an integer, found \"{text}\""))?)
-        "number" => json::Value::Float(text.to_f64().ok_or_else(|| HttpError::bad_request(f"{name}: expected a number, found \"{text}\""))?)
+        "number" => json::Value::Float(finite(text).ok_or_else(|| HttpError::bad_request(f"{name}: expected a number, found \"{text}\""))?)
         "boolean" => json::Value::Bool(text.to_bool().ok_or_else(|| HttpError::bad_request(f"{name}: expected true or false, found \"{text}\""))?)
         _ => json::Value::String(text)
     })
@@ -407,6 +407,14 @@ mod tests {
         let direct = decode::<Mixed>(r, #[], fields)
         let document = decode_document::<Mixed>(r, #[], fields.kinds, content_type(r))
         (f"{direct:?}", f"{document:?}")
+    }
+
+    #[test]
+    fn a_number_that_is_not_finite_is_named_in_the_400() {
+        for text in ["nan", "inf", "-inf", "1e999"] {
+            let refused = decode::<Mixed>(request(f"id=7&ratio={text}", "", ""), #[], frozen_fields::<Mixed>())
+            assert(refused.is_err_and(|e| e.status == 400 && e.message == f"ratio: expected a number, found \"{text}\""), f"{refused:?}")
+        }
     }
 
     #[test]

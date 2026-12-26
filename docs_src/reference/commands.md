@@ -21,7 +21,10 @@ on the Wings release the command came with, or on the Wings checkout at
 
 Adds an app in `src/NAME`: `mod.gos`, `views.gos` with one route, a template
 and a static folder. It lists the app in `src/main.gos` when that file has the
-shape `wings new` writes, and prints a note when it can't.
+shape `wings new` writes, and prints a note when it can't. An app is a module,
+so its name is lowercase letters, digits and `_`, and not a word of the
+language (`fn`, `type`) or a module a site already has (`main`, `wings`,
+`sqlx`, `web`).
 
 ### `wings run`
 

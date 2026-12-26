@@ -155,6 +155,10 @@ The second factor also applies after signing in with another site.
 address has an account, so it can't be used to find users. Set
 `[server] base_url` so mailed links use the site's real address.
 
+Choosing the new password signs the user in, ends their other sessions and
+their other reset links. A user with an authenticator app is asked for its
+code first.
+
 ## Signing In with Another Site
 
 Visitors can sign in with Google, GitHub, GitLab or any OpenID Connect

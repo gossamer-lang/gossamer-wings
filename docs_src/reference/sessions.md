@@ -73,6 +73,14 @@ pub fn end_for_user(site: Frozen<Site>, conn: &mut db::Db, user_id: i64) -> Resu
 
 Ends every session of user `user_id` in the database store. The cookie store cannot end sessions; only changing the key does.
 
+### `remove_expired`
+
+```gossamer
+pub fn remove_expired(conn: &mut db::Db) -> Result<i64, errors::Error>
+```
+
+Removes every expired session from the database store, and returns how many there were. The store does this itself, about once an hour.
+
 ## Constants
 
 ### `TABLE`

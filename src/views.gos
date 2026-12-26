@@ -293,7 +293,7 @@ fn page_data(ctx: Ctx, encoded: String) -> Result<json::Value, errors::Error> {
         let st = state.get()
         json::set(&mut page, "csrf_token", json::Value::String(st.csrf_token))
         json::set(&mut page, "csrf_field", json::Value::String(ctx.site.settings.csrf.field))
-        if let Some(user) = st.user {
+        if let Some(user) = st.user && json::get(page, "user").is_none() {
             json::set(&mut page, "user", json::to_value(user)?)
         }
     }

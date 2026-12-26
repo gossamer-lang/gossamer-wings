@@ -571,6 +571,13 @@ fn six_digits() -> Result<String, errors::Error> {
     }
 }
 
+// Removes the sign-in challenges and reset links that expired before `now`,
+// which nobody can use again. A recovery code has no expiry (0) and stays.
+fn remove_expired_tokens(conn: &mut db::Db, now: i64) -> Result<(), errors::Error> {
+    sqlx::exec(conn, query::delete("auth_tokens").filter("expires", Op::Gt, 0).filter("expires", Op::Le, now))?
+    Ok(())
+}
+
 // Starts a sign-in challenge for `a` and returns the challenge id for the
 // session to store. With `app`, the code comes from the user's
 // authenticator app; otherwise it is emailed, and its digest stored.
@@ -579,9 +586,11 @@ fn start_challenge(ctx: Ctx, conn: &mut db::Db, a: Account, app: bool) -> Result
     let challenge = new_token()?
     let code = if app { "" } else { six_digits()? }
     let stored = if app { "" } else { token_digest(site, "code", f"{challenge}:{code}") }
+    let now = time::now()
+    remove_expired_tokens(conn, now)?
     sqlx::insert(conn, query::insert("auth_tokens")
         .set("digest", token_digest(site, "challenge", challenge)).set("kind", if app { "challenge-app" } else { "challenge" }).set("user_id", a.id)
-        .set("code", stored).set("expires", time::now() + CODE_TTL_MS).set("attempts", 0))?
+        .set("code", stored).set("expires", now + CODE_TTL_MS).set("attempts", 0))?
     if !app {
         crate::mail::send(ctx, mail::Message {
             to: #[a.email]
@@ -684,9 +693,10 @@ fn reset_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
     }
     limits.record(rules, now)?
     let mut conn = ctx.db()?
-    if let Some(a) = find_user(&mut conn, email)?.filter(|a| a.is_active && a.email == email) {
+    if let Some(a) = active_user_with_email(&mut conn, email)? {
         let site = ctx.site
         let token = new_token()?
+        remove_expired_tokens(&mut conn, now)?
         sqlx::insert(&mut conn, query::insert("auth_tokens")
             .set("digest", token_digest(site, "reset", token)).set("kind", "reset").set("user_id", a.id)
             .set("code", "").set("expires", now + site.settings.auth.reset_ttl_secs * 1000).set("attempts", 0))?
@@ -698,6 +708,13 @@ fn reset_view(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
         })?
     }
     sent
+}
+
+// The active user whose address is `email`, the oldest account if several
+// share it. A username is not looked at, so one spelled like an address
+// cannot stand in for it.
+fn active_user_with_email(conn: &mut db::Db, email: String) -> Result<Option<Account>, errors::Error> {
+    Ok(sqlx::all::<Account>(conn, query::select("auth_users").where_eq("email", email).order_by("id"))?.iter().find(|a| a.is_active))
 }
 
 struct NewPassword {
@@ -734,12 +751,18 @@ fn reset_confirm_view(r: http::Request, ctx: Ctx) -> Result<http::Response, Http
         return render::<ConfirmPage>(ctx, "auth/reset_confirm.html", ConfirmPage { form: f.view(["password", "confirm"]), invalid: false, reset_url }).map(|p| status(p, 400))
     }
     // The token is used up only once the new password is accepted, so a typo
-    // does not waste the link; using it ends all of the user's sessions.
-    sqlx::exec(&mut conn, query::delete("auth_tokens").where_eq("id", t.id))?
+    // does not waste the link; using it ends all of the user's sessions and
+    // their other reset links.
+    sqlx::exec(&mut conn, query::delete("auth_tokens").where_eq("user_id", t.user_id).where_eq("kind", "reset"))?
     set_password(&mut conn, t.user_id, input.password)?
     sessions::end_for_user(site, &mut conn, t.user_id)?
-    let Some(a) = user_by_id(&mut conn, t.user_id)? else {
+    let Some(a) = user_by_id(&mut conn, t.user_id)?.filter(|a| a.is_active) else {
         return redirect(ctx.reverse("auth-login")?)
+    }
+    // The link shows the user reads their mail, which an emailed code would
+    // show again; an authenticator app is a factor the link says nothing of.
+    if two_factor::enrolled(&mut conn, a.id)? {
+        return finish_sign_in(ctx, a, site.settings.auth.redirect_url)
     }
     login(ctx, a)?
     redirect(site.settings.auth.redirect_url)

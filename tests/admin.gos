@@ -159,7 +159,7 @@ fn the_list_searches_filters_sorts_and_pages() -> Result<(), errors::Error> {
     let found = c.get("/admin/posts/?q=AP")
     assert(found.body.contains("2 rows") && found.body.contains("Apple") && found.body.contains("apricot"), found.body)
     let shown = c.get("/admin/posts/?f.published=0")
-    assert(shown.body.contains("1 rows") && shown.body.contains("banana"), shown.body)
+    assert(shown.body.contains(">1 row<") && shown.body.contains("banana"), shown.body)
     let sorted = c.get("/admin/posts/?o=views")
     assert(sorted.body.contains("banana") && sorted.body.contains("apricot") && !sorted.body.contains("Cherry"), sorted.body)
     Ok(())
@@ -299,7 +299,7 @@ fn a_reference_is_picked_shown_linked_and_followed_by_a_delete() -> Result<(), e
     assert(list.body.contains("<a href=\"/admin/authors/1/\">Ann</a>"), list.body)
     let author = c.get("/admin/authors/1/")
     assert(author.body.contains("books (author)") && author.body.contains("/admin/books/?f.author=1"), author.body)
-    assert(c.get("/admin/books/?f.author=1").body.contains("1 rows"))
+    assert(c.get("/admin/books/?f.author=1").body.contains(">1 row<"))
     let mut conn = c.db()?
     let _ = sqlx::insert(&mut conn, query::insert("reviews").set("book", 1).set("body", "good"))?
     let blocked = c.get("/admin/authors/1/delete/")
@@ -356,6 +356,10 @@ fn selected_rows_are_deleted_together_or_given_to_an_action() -> Result<(), erro
     assert(c.get("/admin/books/").body.contains("Discounted 1 books."))
     assert(c.get("/admin/books/3/history/").body.contains("Ran discount."))
     assert_eq(sqlx::count(&mut conn, query::count("books").where_eq("price", 1.0))?, 1)
+    let one = c.post("/admin/books/", #[("action", "delete"), ("ids", "3")])
+    assert(one.body.contains("Delete 1 row?"), one.body)
+    c.post("/admin/books/", #[("action", "delete"), ("confirm", "yes"), ("ids", "3")])
+    assert(c.get("/admin/books/").body.contains("Deleted 1 row."))
     Ok(())
 }
 
@@ -370,12 +374,12 @@ fn filters_narrow_by_reference_span_and_date() -> Result<(), errors::Error> {
     let list = c.get("/admin/books/")
     assert(list.body.contains("f.author=2") && list.body.contains(">Bo</a>") && list.body.contains("f.price.min"), list.body)
     assert(c.get("/admin/books/?f.author=2").body.contains("2 rows"))
-    assert(c.get("/admin/books/?f.price.min=10&f.price.max=30").body.contains("1 rows"))
+    assert(c.get("/admin/books/?f.price.min=10&f.price.max=30").body.contains(">1 row<"))
     let march = c.get("/admin/books/?f.published.from=2026-03-01&f.published.to=2026-04-01")
     assert(march.body.contains("2 rows") && march.body.contains("Dear") && !march.body.contains("Cheap"), march.body)
-    assert(c.get("/admin/books/?f.published.from=2026-03-15&f.author=2").body.contains("1 rows"))
+    assert(c.get("/admin/books/?f.published.from=2026-03-15&f.author=2").body.contains(">1 row<"))
     assert_eq(c.get("/admin/books/?f.price.min=lots").status, 400)
-    assert(c.get("/admin/books/?q=EAR").body.contains("1 rows"), "search finds text whatever its case")
+    assert(c.get("/admin/books/?q=EAR").body.contains(">1 row<"), "search finds text whatever its case")
     Ok(())
 }
 
@@ -429,7 +433,7 @@ fn staff_reach_their_own_rows_and_what_a_rule_allows() -> Result<(), errors::Err
     for p in ["admin.books.view_own", "admin.books.change_own", "admin.books.delete_own", "admin.books.add"] { auth::grant(&mut conn, ed, p)? }
     sign_in(&mut c, "ed")
     let list = c.get("/admin/books/")
-    assert(list.body.contains("locked") && !list.body.contains("Theirs") && list.body.contains("1 rows"), list.body)
+    assert(list.body.contains("locked") && !list.body.contains("Theirs") && list.body.contains(">1 row<"), list.body)
     assert_eq(c.get(f"/admin/books/{theirs}/").status, 403)
     assert_eq(c.get(f"/admin/books/{locked}/").status, 200, "a rule that allows viewing")
     assert_eq(c.post(f"/admin/books/{locked}/", #[("title", "open"), ("author", f"{author}")]).status, 403, "a rule that refuses a change")

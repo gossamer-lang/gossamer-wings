@@ -49,4 +49,6 @@ the current one.
 ## Expired Sessions
 
 A session lasts `[sessions] max_age_secs`, two weeks by default, and an
-expired one is never read again.
+expired one is never read again. The store removes expired sessions from the
+table about once an hour, when a new session starts;
+`sessions::remove_expired(&mut conn)` removes them at once.

@@ -9,6 +9,33 @@ pub fn valid_name(name: String) -> bool {
         name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
 }
 
+// The words of the language, which cannot name a module.
+const KEYWORDS: [String; 41] = [
+    "as", "break", "const", "continue", "defer", "else", "enum", "false", "fn", "for", "if", "impl", "in", "let"
+    "loop", "match", "mod", "mut", "pub", "return", "self", "static", "struct", "super", "trait", "true", "type"
+    "unsafe", "use", "where", "while", "spawn", "select", "cohort", "arena", "comptime", "extern", "move", "ref"
+    "crate", "newtype"
+]
+
+// The program's own file and the packages a site's code imports, each a
+// module already.
+const TAKEN: [String; 4] = ["main", "sqlx", "web", "wings"]
+
+/// Why `name` cannot be an app's name, which is its module's; `None` if it
+/// can.
+pub fn app_name_problem(name: String) -> Option<String> {
+    if !valid_name(name) {
+        return Some(f"{name}: an app name is lowercase letters, digits, and _, starting with a letter")
+    }
+    if KEYWORDS.contains(name) {
+        return Some(f"{name}: an app is a module, and `{name}` is a word of the language; choose another name")
+    }
+    if TAKEN.contains(name) {
+        return Some(f"{name}: a site already has a module named {name}; choose another name")
+    }
+    None
+}
+
 /// Whether `name` is a valid project name: an app name that may also hold
 /// `-` after its first letter, as a folder's name often does.
 pub fn valid_project_name(name: String) -> bool { valid_name(name.replace("-", "_")) }
@@ -152,8 +179,8 @@ const MCP_JSON: String = """
 /// that differs from what `wings new` writes is left for its author to
 /// edit.
 pub fn start_app(root: String, app: String) -> Result<bool, errors::Error> {
-    if !valid_name(app) {
-        return Err(errors::new(f"{app}: an app name is lowercase letters, digits, and _, starting with a letter"))
+    if let Some(problem) = app_name_problem(app) {
+        return Err(errors::new(problem))
     }
     if fs::exists(path::join(root, f"src/{app}")) {
         return Err(errors::new(f"src/{app} already exists"))
@@ -292,6 +319,11 @@ mod tests {
         assert(main.contains("wings::main(#[pages::app(), blog::app()])"), main)
         assert(fs::exists(path::join(root, "src/blog/mod.gos")))
         assert(start_app(root, "blog").is_err(), "an existing app is refused")
+        for taken in ["fn", "crate", "main", "wings", "sqlx", "web", "My-App"] {
+            assert(start_app(root, taken).is_err_and(|e| e.message().starts_with(taken + ": ")), taken)
+            assert(!fs::exists(path::join(root, f"src/{taken}")), taken)
+        }
+        assert_eq(read(root, "src/main.gos")?, main, "a refused name changes nothing")
         assert(start_app(root, "Bad-Name").is_err())
         fs::write(path::join(root, "src/main.gos"), "fn main() {}\n".bytes())?
         assert(!start_app(root, "shop")?, "a main.gos of another shape is left alone")

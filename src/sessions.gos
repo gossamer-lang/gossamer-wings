@@ -7,9 +7,11 @@
 use {
     std::{errors, time}
     std::encoding::json
+    std::sync::AtomicI64
     sqlx
     sqlx::migrate::{Migration, Step, Type, column}
     sqlx::query
+    sqlx::query::Op
     web::session
     crate::{App, db}
     crate::settings::Settings
@@ -18,6 +20,13 @@ use {
 
 /// The table the database store keeps sessions in.
 pub const TABLE: String = "wings_sessions"
+
+// How long the table keeps expired sessions before a new session removes
+// them, in milliseconds.
+const PURGE_EVERY_MS: i64 = 3_600_000
+
+// When expired sessions were last removed, in Unix milliseconds.
+static LAST_PURGE: AtomicI64 = AtomicI64::new(0)
 
 /// The session key for the user's id.
 pub const USER_KEY: String = "_auth_user"
@@ -83,9 +92,20 @@ impl session::Backend for Database {
     fn save(&self, id: String, data: String, expires_ms: i64) -> Result<(), errors::Error> {
         let user = decode(data).get(USER_KEY).and_then(|v| v.to_i64()).unwrap_or(0)
         let mut conn = self.pool.acquire()?
-        sqlx::exec(&mut conn, query::delete(TABLE).where_eq("key", id))?
-        sqlx::exec(&mut conn, query::insert(TABLE).set("key", id).set("data", data).set("user_id", user).set("expires", expires_ms))?
-        Ok(())
+        let rewrite = query::update(TABLE).set("data", data).set("user_id", user).set("expires", expires_ms).where_eq("key", id)
+        if sqlx::exec(&mut conn, rewrite)? > 0 {
+            return Ok(())
+        }
+        // Two requests of one visitor may save a new session at once: the one
+        // whose row comes second writes over the first.
+        match sqlx::exec(&mut conn, query::insert(TABLE).set("key", id).set("data", data).set("user_id", user).set("expires", expires_ms)) {
+            Ok(_) => purge(&mut conn)
+            Err(e) if conn.is_unique_violation(e) => {
+                sqlx::exec(&mut conn, rewrite)?
+                Ok(())
+            }
+            Err(e) => Err(e)
+        }
     }
 
     fn destroy(&self, id: String) -> Result<(), errors::Error> {
@@ -95,6 +115,24 @@ impl session::Backend for Database {
     }
 }
 
+// Removes expired sessions, at most once an hour. No request reads an
+// expired session again, so nothing else would remove its row.
+fn purge(conn: &mut db::Db) -> Result<(), errors::Error> {
+    let now = time::now()
+    let last = LAST_PURGE.load()
+    if now - last < PURGE_EVERY_MS || !LAST_PURGE.compare_exchange(last, now) {
+        return Ok(())
+    }
+    remove_expired(conn)?
+    Ok(())
+}
+
+/// Removes every expired session from the database store, and returns how
+/// many there were. The store does this itself, about once an hour.
+pub fn remove_expired(conn: &mut db::Db) -> Result<i64, errors::Error> {
+    sqlx::exec(conn, query::delete(TABLE).filter("expires", Op::Le, time::now()))
+}
+
 /// Ends every session of user `user_id` in the database store. The cookie
 /// store cannot end sessions; only changing the key does.
 pub fn end_for_user(site: Frozen<Site>, conn: &mut db::Db, user_id: i64) -> Result<(), errors::Error> {
@@ -102,4 +140,36 @@ pub fn end_for_user(site: Frozen<Site>, conn: &mut db::Db, user_id: i64) -> Resu
         sqlx::exec(conn, query::delete(TABLE).where_eq("user_id", user_id))?
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        std::{errors, time}
+        sqlx
+        sqlx::query
+        crate::{sessions, test}
+    }
+
+    #[test]
+    fn a_new_session_removes_the_expired_ones() -> Result<(), errors::Error> {
+        let c = test::client(#[sessions::app()], "[sessions]\nstore = \"database\"\n")?
+        let Some(pool) = c.ctx().site.pool else {
+            return Err(errors::new("the site has a database"))
+        }
+        let store = sessions::Database { pool }
+        let mut conn = c.db()?
+        let _ = sqlx::insert(&mut conn, query::insert(sessions::TABLE).set("key", "old").set("data", "{}").set("user_id", 0).set("expires", time::now() - 1))?
+        super::LAST_PURGE.store(time::now() - super::PURGE_EVERY_MS + 60_000)
+        store.save("recent", "{}", time::now() + 60_000)?
+        assert_eq(sqlx::count(&mut conn, query::count(sessions::TABLE))?, 2, "within the hour, expired sessions stay")
+        super::LAST_PURGE.store(0)
+        store.save("recent", "{\"n\":\"1\"}", time::now() + 60_000)?
+        assert_eq(sqlx::count(&mut conn, query::count(sessions::TABLE))?, 2, "a session saved again is no new one")
+        store.save("new", "{}", time::now() + 60_000)?
+        assert_eq(sqlx::count(&mut conn, query::count(sessions::TABLE))?, 2)
+        assert(store.load("old")?.is_none() && store.load("recent")?.is_some() && store.load("new")?.is_some())
+        assert_eq(sessions::remove_expired(&mut conn)?, 0)
+        Ok(())
+    }
 }

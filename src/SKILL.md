@@ -74,7 +74,8 @@ pub fn urls() -> Vec<urls::Route> {
 - `agent` exposes a view to agents as the MCP tool `name`, described by
   `about`; `input: Some(agents::schema::<Body>())` describes its JSON body.
   Agents reach it by tool call only, never over HTTP.
-- `{id}` captures one segment and `{rest...}` the rest of the path.
+- `{id}` captures one segment and `{rest...}` the rest of the path, each
+  with its percent-encoding decoded.
   `urls::include("blog/", blog::urls())` mounts an app's routes.
 - Keep each name in a `pub const` and build URLs with
   `ctx.reverse(POST, [("id", id)])`, which escapes the values. Never write a

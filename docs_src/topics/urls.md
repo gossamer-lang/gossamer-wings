@@ -32,6 +32,14 @@ A pattern is a path without its leading `/`. Its segments are:
 - a **rest capture** `{name...}`, which matches the rest of the path, slashes
   included. It must come last.
 
+A capture never matches nothing: `files/{rest...}` matches `/files/a` and
+`/files/a/b`, but not `/files` or `/files/`, and `tags/{tag}` does not match
+`/tags/`. Give the bare path a route of its own, `files/`, when it has a page.
+
+A path's percent-encoding is decoded: `/tags/hello%20world` gives the view
+`hello world` for `tags/{tag}`, and `/caf%C3%A9` matches the literal `café`.
+`reverse` encodes a value again, so a capture's value gives its path back.
+
 A pattern that ends in `/` matches a path that ends in `/`, and its URL keeps
 the slash. `""` is the site's root.
 
@@ -58,7 +66,7 @@ program lists the apps. The first route whose pattern and method fit wins, so
 list `blog/feed.json` before `blog/{id}/`, or the capture takes it.
 
 A path that no pattern matches is a 404. A path that a pattern matches under
-another method is a 405 with an `Allow` header. Both render
+another method is a 405 with an `Allow` header naming the methods that match. Both render
 `errors/404.html` or `errors/405.html` when the site has one
 ([Write error pages](../howto/error-pages.md)).
 
@@ -73,8 +81,8 @@ let url = ctx.reverse(POST, [("id", f"{post.id}")])?
 ```
 
 `reverse` fills each capture from the pairs, escaping each value for a URL.
-A name no route has, or a capture the pairs leave out, is an error. Two routes
-with one name stop the site at startup.
+A name no route has, or a capture the pairs leave out or give an empty
+value, is an error. Two routes with one name stop the site at startup.
 
 `wings routes` prints the table: each route's method, pattern and name.
 

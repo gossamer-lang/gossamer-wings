@@ -7,7 +7,7 @@
 <div class="bar">
 {{if .add_url}}<a class="button" href="{{.add_url}}">{{.t.add}}</a>{{end}}
 {{if .searchable}}<form method="get" action="{{.action}}">{{range .kept}}<input type="hidden" name="{{.name}}" value="{{.value}}">{{end}}<input type="search" name="q" value="{{.search}}" aria-label="{{.t.search}}"> <button class="button quiet" type="submit">{{.t.search}}</button></form>{{end}}
-<span>{{printf .t.rows .count}}</span>
+<span>{{.count_text}}</span>
 </div>
 {{if .filters}}<div class="filters">
 {{range $f := .filters}}<div><strong>{{.label}}:</strong>

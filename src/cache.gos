@@ -216,7 +216,11 @@ fn cached(view: View, ttl_secs: i64, r: http::Request, ctx: Ctx) -> Result<http:
     if let Some(varies) = get(ctx, f"vary:{address}")? && let Some(text) = get(ctx, page_key(address, varies, r))? {
         return Ok(rebuilt(json::decode::<Stored>(text)?)?)
     }
-    let response = view(r, ctx)?
+    // A kept page answers `GET` and `HEAD` alike, so the view always runs as
+    // for a `GET`; the server sends a `HEAD` its headers only.
+    let mut asked = r
+    asked.method = "GET"
+    let response = view(asked, ctx)?
     if let Some(varies) = keepable(response) {
         let stored = Stored {
             status: response.status
@@ -344,6 +348,43 @@ mod tests {
         Ok(())
     }
 
+    fn set_shared(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
+        cache::set(ctx, "shared", "value")?
+        Ok(http::Response::text(200, cache::get(ctx, "shared")?.unwrap_or("")))
+    }
+
+    fn serve_setter(server: http::Server) -> Result<(), errors::Error> {
+        let c = test::client(#[App { name: "pages", urls: #[urls::get("set", set_shared)] }], "[cache]\nenabled = true\n")?
+        crate::serve_handler(server, c.handler, #[])
+    }
+
+    // How many of `count` requests for `url` are not answered with `body`.
+    fn failed_gets(url: String, body: String, count: i64) -> i64 {
+        (0..count).filter(|_| !http::get(url, #[]).is_ok_and(|page| page.status == 200 && page.body == body)).count()
+    }
+
+    #[test]
+    fn requests_that_set_one_key_at_once_all_succeed() -> Result<(), errors::Error> {
+        let server = http::Server::new()
+        server.listen("127.0.0.1:0")?
+        let url = f"http://{server.addr()}/set"
+        let mut failed = 0
+        cohort {
+            let serving = spawn(|| serve_setter(server))
+            let mut asking = #[]
+            for _ in 0..8 {
+                asking.push(spawn(|| failed_gets(url, "value", 25)))
+            }
+            for task in asking {
+                failed += task.join()?
+            }
+            server.shutdown(1000)
+            let _ = serving.join()
+        }?
+        assert_eq(failed, 0)
+        Ok(())
+    }
+
     #[test]
     fn a_page_is_answered_from_the_cache_once_kept() -> Result<(), errors::Error> {
         let mut c = client()?
@@ -352,6 +393,18 @@ mod tests {
         assert(run_of(c.get("/count?x=1").body) != first, "another query is another page")
         let private_first = run_of(c.get("/private").body)
         assert(run_of(c.get("/private").body) != private_first, "a private page is not kept")
+        Ok(())
+    }
+
+    fn by_method(r: http::Request, _c: Ctx) -> Result<http::Response, HttpError> {
+        Ok(http::Response::text(200, f"asked with {r.method}"))
+    }
+
+    #[test]
+    fn a_page_first_asked_for_with_head_is_kept_as_its_get() -> Result<(), errors::Error> {
+        let mut c = test::client(#[App { name: "pages", urls: #[urls::get("method", cache::page(by_method))] }], "[cache]\nenabled = true\n")?
+        let _ = c.request(http::Request { method: "HEAD", path: "/method", query: "", headers: #[], body: "" })
+        assert_eq(c.get("/method").body, "asked with GET")
         Ok(())
     }
 

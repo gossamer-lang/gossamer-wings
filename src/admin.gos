@@ -203,6 +203,7 @@ pub struct Words {
     no_tables: String
     search: String
     rows: String
+    one_row: String
     no_rows: String
     all: String
     yes: String
@@ -238,12 +239,14 @@ pub struct Words {
     no_such_row: String
     choose: String
     bytes: String
+    one_byte: String
     download: String
     clear: String
     no_file: String
     related: String
     delete_title: String
     delete_rows_title: String
+    delete_one_row_title: String
     delete_takes: String
     delete_clears: String
     delete_blocked: String
@@ -264,6 +267,7 @@ pub struct Words {
     set_it: String
     password_of: String
     deleted_n: String
+    deleted_one: String
     log_add: String
     log_change: String
     log_delete: String
@@ -281,6 +285,11 @@ const WORDS_ES: String = comptime { fs::read_to_string("locales/admin/es.toml").
 /// The admin's text in each language it is translated into, English first.
 pub fn words() -> Result<i18n::Catalogs<Words>, errors::Error> {
     i18n::catalogs::<Words>(#[("en", WORDS_EN), ("de", WORDS_DE), ("fr", WORDS_FR), ("es", WORDS_ES)], "en")
+}
+
+// `many` with `n` in place of its `%d`, or `one` for a single thing.
+fn counted(n: i64, one: String, many: String) -> String {
+    if n == 1 { one } else { many.replace("%d", f"{n}") }
 }
 
 // The admin's configuration, which each view reads.
@@ -526,9 +535,9 @@ fn shown_value(ctx: Ctx, r: http::Request, w: Words, v: sql::Value, ty: Type) ->
         sql::Value::Int(n) => f"{n}"
         sql::Value::Float(x) => f"{x}"
         sql::Value::Text(t) if ty == Type::DateTime => instant(t).and_then(|at| timezone::show(ctx, r, at, "%Y-%m-%d %H:%M:%S %Z").ok()).unwrap_or(t)
-        sql::Value::Text(t) if ty == Type::Bytes => w.bytes.replace("%d", f"{base64::decode(t).map(|b| b.len()).unwrap_or(0)}")
+        sql::Value::Text(t) if ty == Type::Bytes => counted(base64::decode(t).map(|b| b.len()).unwrap_or(0), w.one_byte, w.bytes)
         sql::Value::Text(t) => t
-        sql::Value::Blob(b) => w.bytes.replace("%d", f"{b.len()}")
+        sql::Value::Blob(b) => counted(b.len(), w.one_byte, w.bytes)
     }
 }
 
@@ -858,6 +867,8 @@ struct ListPage {
     filters: Vec<Filter>
     kept: Vec<Kept>
     count: i64
+    /// How many rows the list has, in words: `3 rows`.
+    count_text: String
     pages: Vec<PageLink>
     has_pages: bool
     actions: Vec<ActionChoice>
@@ -1058,6 +1069,7 @@ fn listing(config: Config, r: http::Request, ctx: Ctx, s: Shown, w: Words, conn:
         filters
         kept
         count: page_of.count
+        count_text: counted(page_of.count, w.one_row, w.rows)
         pages
         has_pages: page_of.pages > 1
         actions
@@ -1196,7 +1208,7 @@ fn field(ctx: Ctx, config: Config, conn: &mut db::Db, r: http::Request, w: Words
         options: #[], note: "", url: ""
     }
     if c.ty == Type::Bytes {
-        f.note = if v == sql::Value::Null { w.no_file } else { w.bytes.replace("%d", f"{bytes_of(conn, v).len()}") }
+        f.note = if v == sql::Value::Null { w.no_file } else { counted(bytes_of(conn, v).len(), w.one_byte, w.bytes) }
         if v != sql::Value::Null && !creating && key != "" {
             f.url = ctx.reverse(FILE, [("table", s.name()), ("id", key), ("column", c.name)])?
         }
@@ -1781,7 +1793,7 @@ fn deleting(config: Config, r: http::Request, ctx: Ctx, s: Shown, w: Words, conn
         label: s.label()
         list_url
         back_url: if bulk { list_url } else { ctx.reverse(CHANGE, [("table", s.name()), ("id", keys[0])])? }
-        title: if bulk { w.delete_rows_title.replace("%d", f"{rows.len()}") } else { w.delete_title.replace("%s", f"{s.label()} {keys[0]}") }
+        title: if bulk { counted(rows.len(), w.delete_one_row_title, w.delete_rows_title) } else { w.delete_title.replace("%s", f"{s.label()} {keys[0]}") }
         values: if bulk {
             rows.map(|row| Tick { value: key_text(row.get(s.key_name()).unwrap_or(sql::Value::Null)), label: key_text(row.get(title_column).unwrap_or(sql::Value::Null)), checked: false })
         } else {
@@ -1812,7 +1824,7 @@ fn deleting(config: Config, r: http::Request, ctx: Ctx, s: Shown, w: Words, conn
         }
         Err(e) => return Err(HttpError::from(e))
     }
-    if bulk { ctx.set_session(NOTICE, w.deleted_n.replace("%d", f"{keys.len()}"))? }
+    if bulk { ctx.set_session(NOTICE, counted(keys.len(), w.deleted_one, w.deleted_n))? }
     redirect(list_url)
 }
 

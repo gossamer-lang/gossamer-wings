@@ -222,6 +222,9 @@ const OPEN: i64 = 0
 // The byte between two parts of a path.
 const SLASH: i64 = 47
 
+// The byte that starts a percent-encoded byte of a path.
+const PERCENT: i64 = 37
+
 // What `resolve` needs of a route whose path has no captures: its method, its
 // view, and its index in the table.
 struct Direct {
@@ -405,13 +408,29 @@ fn rest_from(path: String, from: i64) -> String {
     parts.join("/")
 }
 
-// Whether the bytes of `path` from `start` to `end` are `text`.
+// Whether the part of `path` from byte `start` to `end` is `text`, as written
+// or percent-encoded.
 fn reads(path: String, start: i64, end: i64, text: String) -> bool {
-    if end - start != text.byte_len() { return false }
+    if end - start != text.byte_len() { return reads_encoded(path, start, end, text) }
     for i in 0..text.byte_len() {
-        if path.byte_at(start + i) != text.byte_at(i) { return false }
+        if path.byte_at(start + i) != text.byte_at(i) { return reads_encoded(path, start, end, text) }
     }
     true
+}
+
+// Whether the part of `path` from byte `start` to `end` holds a
+// percent-encoded byte and decodes to `text`. A client may encode any byte of
+// a path, so `caf%C3%A9` is the literal `café`.
+fn reads_encoded(path: String, start: i64, end: i64, text: String) -> bool {
+    for i in start..end {
+        if path.byte_at(i) == PERCENT { return url::path_unescape(path.substring(start, end)) == text }
+    }
+    false
+}
+
+// `text`, a part of a request's path, with its percent-encoding decoded.
+fn decoded(text: String) -> String {
+    if text.contains("%") { url::path_unescape(text) } else { text }
 }
 
 /// Every route but an `agent` one whose pattern matches `path`, in order,
@@ -441,7 +460,7 @@ impl Urls {
             }
         }
         let first = part_start(path, 0)
-        let list = if first >= path.byte_len() { OPEN } else { self.heads.get(path.substring(first, part_end(path, first))).unwrap_or(OPEN) }
+        let list = if first >= path.byte_len() { OPEN } else { self.heads.get(decoded(path.substring(first, part_end(path, first)))).unwrap_or(OPEN) }
         for i in 0..self.candidates[list].len() {
             if !takes_parts(self.candidates[list][i].literals, self.candidates[list][i].rest, path) {
                 continue
@@ -474,6 +493,10 @@ impl Urls {
             }
             if !upgrade && !allowed.contains(self.candidates[list][i].method) {
                 allowed.push(self.candidates[list][i].method)
+                // A `GET` route answers `HEAD` too.
+                if self.candidates[list][i].method == "GET" && !allowed.contains("HEAD") {
+                    allowed.push("HEAD")
+                }
             }
         }
         let methods = allowed
@@ -587,8 +610,8 @@ impl Urls {
     }
 
     /// The URL of the route named `name`, with its captures filled from
-    /// `args`. An unknown name, or a capture missing from `args`, is an
-    /// error.
+    /// `args`. An unknown name, or a capture whose value is missing from
+    /// `args` or holds no segment, is an error.
     pub fn reverse(&self, name: String, args: [(String, String)] = []) -> Result<String, errors::Error> {
         for i in 0..self.routes.len() {
             if self.routes[i].name != name {
@@ -601,6 +624,11 @@ impl Urls {
                     Segment::Capture(c) | Segment::Rest(c) => {
                         let Some((_, v)) = args.iter().find(|(k, _)| k == c) else {
                             return Err(errors::new(f"wings: reverse(\"{name}\") needs a value for {{{c}}}"))
+                        }
+                        // A capture matches at least one segment, so a value
+                        // without one has no URL a route answers.
+                        if v.trim_matches('/') == "" {
+                            return Err(errors::new(f"wings: reverse(\"{name}\") needs a value for {{{c}}} that is not empty"))
                         }
                         // `path_escape` keeps `/`, which suits a rest
                         // capture; a single-segment capture escapes `/` too.
@@ -664,16 +692,17 @@ fn fits(segments: Vec<Segment>, path: String) -> bool {
     at >= len
 }
 
-// What the pattern `segments` captures of `path`, which fits it.
+// What the pattern `segments` captures of `path`, which fits it, each capture
+// decoded, so `reverse` with a capture's value gives the path back.
 fn captured(segments: Vec<Segment>, path: String) -> Vec<(String, String)> {
     let mut captures: Vec<(String, String)> = #[]
     let mut at = part_start(path, 0)
     for i in 0..segments.len() {
         let end = part_end(path, at)
         match segments[i] {
-            Segment::Rest(name) => captures.push((name, rest_from(path, at)))
+            Segment::Rest(name) => captures.push((name, decoded(rest_from(path, at))))
             Segment::Literal(_) => ()
-            Segment::Capture(name) => captures.push((name, path.substring(at, end)))
+            Segment::Capture(name) => captures.push((name, decoded(path.substring(at, end))))
         }
         at = part_start(path, end)
     }
@@ -707,6 +736,38 @@ mod tests {
             Match::Found(_, _, index) => Some(index)
             _ => None
         }
+    }
+
+    #[test]
+    fn a_percent_encoded_path_reads_as_the_text_it_encodes() -> Result<(), errors::Error> {
+        let urls = compile_all(#[
+            get("tags/{tag}", ok, name: "tag")
+            get("files/{rest...}", ok, name: "files")
+            get("café/menu", ok, name: "menu")
+            get("café/{dish}", ok, name: "dish")
+        ])?
+        assert_eq(found(urls.resolve("GET", "/tags/hello%20world")), Some(#[("tag", "hello world")]))
+        assert_eq(found(urls.resolve("GET", "/tags/a%2Fb")), Some(#[("tag", "a/b")]))
+        assert_eq(found(urls.resolve("GET", "/tags/100%")), Some(#[("tag", "100%")]), "text that encodes nothing is kept")
+        assert_eq(found(urls.resolve("GET", "/files/a%20b/c%C3%A9")), Some(#[("rest", "a b/cé")]))
+        assert_eq(index_of(urls.resolve("GET", "/caf%C3%A9/menu")), Some(2))
+        assert_eq(index_of(urls.resolve("GET", "/café/menu")), Some(2))
+        assert_eq(found(urls.resolve("GET", "/caf%c3%a9/cr%C3%AApe")), Some(#[("dish", "crêpe")]))
+        for (name, key, value) in [("tag", "tag", "hello world"), ("tag", "tag", "a/b"), ("files", "rest", "a b/cé"), ("dish", "dish", "crêpe")] {
+            let url = urls.reverse(name, [(key, value)])?
+            assert_eq(found(urls.resolve("GET", url)), Some(#[(key, value)]), url)
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_get_route_allows_head() -> Result<(), errors::Error> {
+        let urls = compile_all(#[get("posts/{id}", ok), post("posts/{id}", ok)])?
+        match urls.resolve("DELETE", "/posts/7") {
+            Match::WrongMethod(allowed) => assert_eq(allowed, #["GET", "HEAD", "POST"])
+            _ => assert(false, "DELETE /posts/7 matches routes for other methods")
+        }
+        Ok(())
     }
 
     #[test]
@@ -866,6 +927,22 @@ mod tests {
         let urls = compile_all(#[get("tags/{tag}", ok, name: "tag"), get("files/{rest...}", ok, name: "files")])?
         assert_eq(urls.reverse("tag", [("tag", "a b/c?")])?, "/tags/a%20b%2Fc%3F")
         assert_eq(urls.reverse("files", [("rest", "docs/a b.txt")])?, "/files/docs/a%20b.txt")
+        Ok(())
+    }
+
+    #[test]
+    fn a_capture_never_matches_nothing() -> Result<(), errors::Error> {
+        let urls = compile_all(#[get("tags/{tag}", ok, name: "tag"), get("files/{rest...}", ok, name: "files"), get("{rest...}", ok, name: "any")])?
+        for path in ["/files", "/files/", "/files//", "/tags", "/tags/"] {
+            assert_eq(index_of(urls.resolve("GET", path)), Some(2), path)
+        }
+        assert(found(urls.resolve("GET", "/")).is_none())
+        assert_eq(found(urls.resolve("GET", "/files/a/")), Some(#[("rest", "a")]))
+        for (name, key, value) in [("tag", "tag", ""), ("files", "rest", ""), ("files", "rest", "//"), ("any", "rest", "")] {
+            let built = urls.reverse(name, [(key, value)])
+            assert(built.is_err(), f"{name} with {value:?}")
+            assert(format("{}", built.unwrap_err()).contains(f"a value for {{{key}}}"))
+        }
         Ok(())
     }
 
