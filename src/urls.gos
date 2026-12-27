@@ -452,7 +452,13 @@ impl Urls {
     /// whose pattern matches, the first that accepts the method wins; a
     /// `GET` route also handles `HEAD`.
     pub fn resolve(&self, method: String, path: String, upgrade: bool = false) -> Match {
-        if !upgrade && let Some(views) = self.direct.get(path) {
+        self.resolve_after(method, path, upgrade, false)
+    }
+
+    // What `resolve` answers. `undirected` says that `direct_route` found no
+    // route for `method` at `path`, so it is not asked again.
+    pub(package) fn resolve_after(&self, method: String, path: String, upgrade: bool, undirected: bool) -> Match {
+        if !upgrade && !undirected && let Some(views) = self.direct.get(path) {
             for d in views {
                 if takes(d.method, method) {
                     return Match::Found(d.view, #[], d.index)
@@ -892,6 +898,11 @@ mod tests {
                     assert(urls.view_at(direct).is_some(), f"{method} {at} has a view")
                 }
                 _ => assert_eq(direct, -1, f"{method} {at}")
+            }
+            if direct < 0 {
+                let patterns = urls.resolve_after(method, at, false, true)
+                assert_eq(index_of(patterns), index_of(urls.resolve(method, at)), f"{method} {at}")
+                assert_eq(found(patterns), found(urls.resolve(method, at)), f"{method} {at}")
             }
         }
         Ok(())

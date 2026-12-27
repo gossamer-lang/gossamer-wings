@@ -25,7 +25,7 @@ use {
 }
 
 /// The version of Wings.
-pub const VERSION: String = "0.2.2"
+pub const VERSION: String = "0.2.3"
 
 /// The Wings skill card (`src/SKILL.md`), embedded when Wings is built and
 /// served by `wings mcp` as `wings://skill-card`. A missing card fails the
@@ -276,6 +276,8 @@ impl Handler {
                 if index >= 0 && !self.site.urls.has_plan(index) && let Some(view) = self.site.urls.view_at(index) {
                     return self.answer(view, r, #[], None, "", false)
                 }
+                let response, _ = self.respond(r, false, undirected: index < 0)
+                return response
             }
             let response, _ = self.respond(r, false)
             return response
@@ -293,14 +295,15 @@ impl Handler {
     }
 
     // The response to `r`, and the name of the route that handled it ("" if
-    // none did). `observed` says whether to raise events.
-    fn respond(&self, r: http::Request, observed: bool) -> (http::Response, String) {
+    // none did). `observed` says whether to raise events, and `undirected` that
+    // `direct_route` found no route for `r`, so it is not asked again.
+    fn respond(&self, r: http::Request, observed: bool, undirected: bool = false) -> (http::Response, String) {
         // Reading the upgrade headers means scanning every header line, so it
         // only happens when a `socket` route exists.
         let upgrade = self.site.urls.has_socket_routes() && websocket::is_websocket_upgrade(r)
         // Each case answers in a function of its own, so a request touches
         // the stack only the case it takes needs.
-        match self.site.urls.resolve(r.method, r.path, upgrade: upgrade) {
+        match self.site.urls.resolve_after(r.method, r.path, upgrade, undirected) {
             Match::Found(view, params, index) => {
                 if !observed && !self.site.urls.has_plan(index) {
                     return (self.answer(view, r, params, None, "", false), "")

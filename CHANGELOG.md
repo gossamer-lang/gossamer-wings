@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3 - Less work for each request
+
+- Routes with captures (`posts/{id}`) cost less to find: Wings now checks the routes without captures once per request, not twice.
+- Typed views (`get_with` and the others) cost less to call when the request names every input field.
+
 ## 0.2.2 - Fixes for routes, sessions and password resets
 
 - Fixed: a route's captures are decoded, so `/tags/hello%20world` gives `tags/{tag}` the text `hello world`, and `reverse` with that text gives the path back. A typed view's fields are decoded the same way.

@@ -74,7 +74,7 @@ pub fn fields_of<In>() -> Fields<In> {
 fn sample_of<In>(start: String) -> Option<In> {
     let sample = json::decode::<In>(start).ok()?
     let texts = typeInfo::<In>().map(|(name, ty)| (name, if ty.contains("bool") { "true" } else { "1" }))
-    let written = overwrite::<In>(sample, texts, http::Request { method: "GET", path: "/" }, true, #[])?
+    let written = overwrite::<In>(sample, texts, http::Request { method: "GET", path: "/" }, None)?
     if json::encode(sample).ok()? == json::encode(written).ok()? { None } else { Some(sample) }
 }
 
@@ -136,7 +136,7 @@ pub fn answer_with<In>(view: Fn(http::Request, In, Ctx) -> Result<http::Response
     // the sample where it lies, with no document or `Option` built for it.
     if !fields.samples.is_empty() && text_only(r) {
         let mut input = fields.samples[0]
-        if fill::<In>(&mut input, ctx.params, r, true, #[]) {
+        if fill::<In>(&mut input, ctx.params, r, None) {
             return view(r, input, ctx)
         }
     }
@@ -159,27 +159,30 @@ fn text_only(r: http::Request) -> bool {
 fn decode_text<In>(params: Vec<(String, String)>, r: http::Request, fields: Frozen<Fields<In>>) -> Option<In> {
     if !fields.samples.is_empty() {
         let mut value = fields.samples[0]
-        if fill::<In>(&mut value, params, r, true, #[]) {
+        if fill::<In>(&mut value, params, r, None) {
             return Some(value)
         }
     }
-    overwrite::<In>(json::decode::<In>(fields.start?).ok()?, params, r, false, fields.required)
+    overwrite::<In>(json::decode::<In>(fields.start?).ok()?, params, r, Some(fields.required))
 }
 
 // `base` with each field found in the captures or the query of `r` parsed from
 // its text. `None` where `fill` answers false.
-fn overwrite<In>(base: In, params: Vec<(String, String)>, r: http::Request, every: bool, required: Vec<String>) -> Option<In> {
+fn overwrite<In>(base: In, params: Vec<(String, String)>, r: http::Request, required: Option<Vec<String>>) -> Option<In> {
     let mut value = base
-    if fill::<In>(&mut value, params, r, every, required) { Some(value) } else { None }
+    if fill::<In>(&mut value, params, r, required) { Some(value) } else { None }
 }
 
 // Parses each field of `value` found in the captures or the query of `r` from
 // its text. False if a value does not parse, or if a field is missing that
-// `every` or `required` asks for.
-fn fill<In>(value: &mut In, params: Vec<(String, String)>, r: http::Request, every: bool, required: Vec<String>) -> bool {
+// `required` names; `None` requires every field.
+fn fill<In>(value: &mut In, params: Vec<(String, String)>, r: http::Request, required: Option<Vec<String>>) -> bool {
     for (name, ty) in typeInfo::<In>() {
         match text_of(params, r, name) {
-            None => if every || required.contains(name) { return false }
+            None => match required {
+                Some(names) => if names.contains(name) { return false }
+                None => return false
+            }
             Some(text) => match ty {
                 "i64" => {
                     let Some(number) = text.to_i64() else { return false }

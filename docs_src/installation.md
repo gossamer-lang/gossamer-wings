@@ -40,7 +40,7 @@ Set `PREFIX` to install somewhere else, and `WINGS_VERSION` to pick a release:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gossamer-lang/gossamer-wings/main/scripts/install.sh | sudo env PREFIX=/usr/local sh
-curl -fsSL https://raw.githubusercontent.com/gossamer-lang/gossamer-wings/main/scripts/install.sh | WINGS_VERSION=v0.2.2 sh
+curl -fsSL https://raw.githubusercontent.com/gossamer-lang/gossamer-wings/main/scripts/install.sh | WINGS_VERSION=v0.2.3 sh
 ```
 
 ## Release Packages
