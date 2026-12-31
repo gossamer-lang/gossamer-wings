@@ -48,7 +48,7 @@ fn pages(ctx: Ctx) -> Result<Vec<sitemap::Url>, HttpError> {
 }
 ```
 
-A page's `loc` may be a path on the site, which is made absolute.
+A page's `loc` may be a path on the site, which Wings makes absolute.
 `contrib::named_pages(ctx, names)` lists the routes with those names, which
 must have no captures. A site with more than 50,000 pages gets an index of
 sitemaps, each part at `sitemap.xml?section=N`, as the protocol requires.
@@ -76,7 +76,7 @@ List the folder in the app's `folders` so `wings build` packs it.
 ## Markdown in Your Pages
 
 `web::markdown::render(text)` turns Markdown into HTML. It is safe for text
-from visitors: HTML in it is shown as text. Put the result in a page with
+from visitors: HTML in it shows as text. Put the result in a page with
 `views::render_html`, which inserts it unchanged:
 
 ```gossamer

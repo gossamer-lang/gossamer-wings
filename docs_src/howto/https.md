@@ -51,7 +51,7 @@ base_url = "https://example.com"
 
 ## Renewing
 
-The certificate is read when the site starts: restart it after a renewal,
+The site reads the certificate when it starts: restart it after a renewal,
 from the renewal tool's hook (`certbot renew --deploy-hook "systemctl restart
 mysite"`).
 

@@ -1,6 +1,6 @@
 ---
 title: "wings::settings"
-description: "Reference for wings::settings: the settings structs and how settings are read."
+description: "Reference for wings::settings: the settings structs and how a site reads them."
 ---
 
 # wings::settings
@@ -15,17 +15,17 @@ The settings a site reads from `settings.toml` and `GOSWINGS_*` variables. [Sett
 pub struct Server
 ```
 
-`[server]`: where and how the site is served.
+`[server]`: where and how the site serves.
 
 | Field | Meaning |
 |---|---|
 | `addr: String = "127.0.0.1:8000"` |  |
-| `debug: bool = false` | Development mode: templates are reloaded on every render, and error pages show what failed. |
+| `debug: bool = false` | Development mode: templates reload on every render, and error pages show what failed. |
 | `max_body_bytes: i64 = 10_485_760` | The largest request body accepted, in bytes. |
 | `middleware: Vec<String> = #[]` | The middleware every request goes through, outermost first (`["request_id", "security_headers"]`); none unless listed. See `MIDDLEWARE` for the names. |
 | `gzip_level: i64 = 6` | How hard `compress_gzip` compresses, from 1 (least CPU per response) to 9 (smallest body). |
-| `trusted_proxies: Vec<String> = #[]` | Reverse proxies whose forwarded headers are trusted for the client's address and the site's URL: addresses or prefixes (`"10.0.0.0/8"`). |
-| `base_url: String = ""` | The site's address for links used outside the site: emailed links, feeds, and sitemaps (`https://example.com`). If empty, it is taken from each request. |
+| `trusted_proxies: Vec<String> = #[]` | Reverse proxies whose forwarded headers the site trusts for the client's address and the site's URL: addresses or prefixes (`"10.0.0.0/8"`). |
+| `base_url: String = ""` | The site's address for links used outside the site: emailed links, feeds, and sitemaps (`https://example.com`). If empty, each request supplies it. |
 
 ### `Database`
 
@@ -63,7 +63,7 @@ pub struct Tls
 
 | Field | Meaning |
 |---|---|
-| `addr: String = ""` | Where HTTPS is served: `0.0.0.0:8443`. |
+| `addr: String = ""` | Where the site serves HTTPS: `0.0.0.0:8443`. |
 | `cert: String = ""` | The certificate chain, a PEM file. |
 | `key: String = ""` | The certificate's private key, a PEM file. |
 
@@ -73,14 +73,14 @@ pub struct Tls
 pub struct Sessions
 ```
 
-`[sessions]`: where sessions are stored, and their cookie.
+`[sessions]`: where sessions live, and their cookie.
 
 | Field | Meaning |
 |---|---|
 | `store: String = "cookie"` | `cookie` stores the whole session in a signed cookie. `database` stores it in the `wings_sessions` table (add `wings::sessions::app()`), with its id in the cookie, so the server can end a session. |
 | `cookie: String = "wings_session"` |  |
 | `max_age_secs: i64 = 1_209_600` |  |
-| `secure: bool = true` | Send session and CSRF cookies over HTTPS only. In debug mode they are sent over HTTP too, for a development server. |
+| `secure: bool = true` | Send session and CSRF cookies over HTTPS only. In debug mode they go over HTTP too, for a development server. |
 
 ### `Csrf`
 
@@ -107,7 +107,7 @@ pub struct Auth
 
 | Field | Meaning |
 |---|---|
-| `login_url: String = "/accounts/login/"` | Where a visitor who is not signed in is sent by a route that requires a user. |
+| `login_url: String = "/accounts/login/"` | Where a route that requires a user sends a visitor who is not signed in. |
 | `redirect_url: String = "/"` | Where to go after signing in when the request has no `next`. |
 | `reset_ttl_secs: i64 = 3600` |  |
 | `password_min_len: i64 = 10` |  |
@@ -127,8 +127,8 @@ pub struct Jwt
 | `issuer: String = ""` | The `iss` every token must carry. |
 | `audiences: Vec<String> = #[]` | A token's `aud` must contain one of these. |
 | `algorithms: Vec<String> = #["RS256", "RS384", "RS512", "ES256", "EdDSA"]` | The signing algorithms accepted. With `secret`, list `HS256`, `HS384`, or `HS512` instead. |
-| `jwks_url: String = ""` | Where the issuer publishes its keys; if empty, read from the issuer's OpenID configuration. Not used with `public_key` or `secret`. |
-| `public_key: String = ""` | A PEM file with the one public key tokens are signed with, instead of a key set. |
+| `jwks_url: String = ""` | Where the issuer publishes its keys; if empty, the site reads the address from the issuer's OpenID configuration. Unused with `public_key` or `secret`. |
+| `public_key: String = ""` | A PEM file with the one public key that signs tokens, instead of a key set. |
 | `secret: String = ""` | A shared secret for HS256 / HS384 / HS512 tokens, instead of public keys. Set it with `GOSWINGS_JWT_SECRET` rather than in the file. |
 | `leeway_secs: i64 = 60` | Clock difference allowed on `exp` and `nbf`, in seconds. |
 | `create_users: bool = false` | Create a user for a subject the site has not seen. |
@@ -146,7 +146,7 @@ One `[oidc.<name>]` table: a provider users can sign in with. The name is the UR
 |---|---|
 | `label: String = ""` | The label on the sign-in button; "" uses the preset's or the table's name. |
 | `preset: String = ""` | The preset to start from; "" uses the table's name when it is one. |
-| `issuer: String = ""` | The OpenID Connect issuer, whose endpoints are discovered. Leave it empty for a plain OAuth 2.0 provider and give the endpoints. |
+| `issuer: String = ""` | The OpenID Connect issuer, whose endpoints the site discovers. Leave it empty for a plain OAuth 2.0 provider and give the endpoints. |
 | `client_id: String = ""` |  |
 | `client_secret: String = ""` | Set with `GOSWINGS_OIDC_<NAME>_CLIENT_SECRET` rather than in the file. |
 | `scopes: Vec<String> = #[]` |  |
@@ -227,7 +227,7 @@ pub struct Cache
 pub struct Time
 ```
 
-`[time]`: the time zone the site displays times in (see `wings::timezone`). Times are stored as absolute moments; the zone is only used to display and parse them.
+`[time]`: the time zone the site displays times in (see `wings::timezone`). The site stores times as absolute moments, and uses the zone only to display and parse them.
 
 | Field | Meaning |
 |---|---|
@@ -240,7 +240,7 @@ pub struct Time
 pub struct Media
 ```
 
-`[media]`: where uploaded files are stored, and the size limit for each kind (see `wings::media`). Requests are also limited by `[server] max_body_bytes`.
+`[media]`: where the site stores uploaded files, and the size limit for each kind (see `wings::media`). `[server] max_body_bytes` also limits requests.
 
 | Field | Meaning |
 |---|---|
@@ -303,7 +303,7 @@ A site's settings, read from `settings.toml`. Every section and key has a defaul
 | `media: Media = Media {}` |  |
 | `time: Time = Time {}` |  |
 | `cache: Cache = Cache {}` |  |
-| `raw: json::Value = json::Value::Null` | The whole document with environment overrides applied, from which an app's section is read. |
+| `raw: json::Value = json::Value::Null` | The whole document with environment overrides applied, which `section` reads an app's section from. |
 
 ## Functions
 

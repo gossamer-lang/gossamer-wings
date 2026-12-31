@@ -1,6 +1,6 @@
 ---
 title: Run behind a proxy
-description: Run a Gossamer Wings site behind nginx, Caddy or another reverse proxy, with the client's address, scheme and host passed through.
+description: Run a Gossamer Wings site behind nginx, Caddy or another reverse proxy, and pass the client's address, scheme and host through.
 ---
 
 # Run Behind a Proxy
@@ -18,7 +18,7 @@ trusted_proxies = ["127.0.0.1"]
 base_url = "https://example.com"
 ```
 
-`trusted_proxies` lists the proxies whose forwarded headers are trusted:
+`trusted_proxies` lists the proxies whose forwarded headers Wings trusts:
 addresses, or ranges such as `"10.0.0.0/8"`. From them, Wings reads:
 
 | Header | For |
@@ -27,7 +27,7 @@ addresses, or ranges such as `"10.0.0.0/8"`. From them, Wings reads:
 | `X-Forwarded-Proto` | Whether the client used HTTPS |
 | `X-Forwarded-Host` | The host the client asked for, for absolute URLs |
 
-On requests from anywhere else these headers are ignored, so a client can't
+Wings ignores these headers on requests from anywhere else, so a client can't
 fake its address by sending them.
 
 ## 2. Configure the Proxy
@@ -60,7 +60,7 @@ example.com {
 
 ## WebSockets
 
-A proxy only passes WebSocket upgrades when configured to. In nginx, add to
+A proxy only passes WebSocket upgrades when you configure it to. In nginx, add to
 the `location`:
 
 ```nginx

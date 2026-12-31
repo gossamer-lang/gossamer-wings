@@ -15,7 +15,7 @@ both.
 
 ## Declare the Posts Table
 
-Tables are declared in **migrations**. Each migration is a list of steps with
+**Migrations** declare tables. Each migration is a list of steps with
 an id unique across the project, and runs once. Open `src/blog/mod.gos` and
 declare the posts:
 
@@ -69,12 +69,12 @@ Each column has a name and a type:
 
 `.required()` makes a column `NOT NULL`. `published` may be empty: a post with
 no publication time is a draft. `.references("auth_users")` makes `author_id`
-point at a user, and the database refuses an id that matches no user. When a
-user is deleted, a reference that may be empty is cleared, so their posts
-stay.
+point at a user, and the database refuses an id that matches no user. When you
+delete a user, the database clears a reference that may be empty, so their
+posts stay.
 
-The table is named `blog_posts`, after the app. Prefixing tables with the app
-name keeps two apps from clashing over a table name.
+The table's name, `blog_posts`, starts with the app's name. The prefix keeps
+two apps from clashing over a table name.
 
 ## Users and the Admin
 
@@ -89,7 +89,7 @@ fn main() {
 }
 ```
 
-Apps may be listed in any order. A migration that refers to a table runs after
+List the apps in any order. A migration that refers to a table runs after
 the migration that creates it.
 
 ## Apply the Migrations
@@ -106,7 +106,7 @@ wings: applied admin.0001_initial
 
 Wings records each migration it applies in the table `sqlx_migrations`, so the
 next `wings migrate` applies only new ones. Each migration runs in a
-transaction, so if one step fails, the whole migration is rolled back.
+transaction, so if one step fails, the whole migration rolls back.
 
 !!! warning "Never edit a migration that has run"
     Once a migration has run anywhere, leave it as it is. To change a table,
@@ -139,7 +139,7 @@ such as sessions and migrations. Open **blog_posts** and add a post:
   empty.
 - **published** takes a date and time in your time zone. Set it to now to
   publish the post, or leave it empty for a draft.
-- **author_id** is picked from the users.
+- Pick **author_id** from the users.
 
 Add two or three posts, and leave one as a draft. The admin keeps a history of
 each row: who changed what, and when.

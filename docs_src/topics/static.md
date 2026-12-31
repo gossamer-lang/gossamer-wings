@@ -1,11 +1,11 @@
 ---
 title: Static files
-description: How Gossamer Wings serves stylesheets, scripts and images - where they are found, hashed URLs that browsers cache forever, and linking them from templates and views.
+description: How Gossamer Wings serves stylesheets, scripts and images - where Wings looks for them, hashed URLs that browsers cache forever, and linking them from templates and views.
 ---
 
 # Static Files
 
-Static files are sent as they are: stylesheets, scripts, images, fonts. Each
+Wings sends static files as they are: stylesheets, scripts, images, fonts. Each
 app has its static files in its `statics` folder, and the project has shared
 ones in `static/`.
 
@@ -20,7 +20,7 @@ never clash.
 
 ## Linking Them
 
-Every page gets `.static`, the prefix files are served under:
+Every page gets `.static`, the prefix Wings serves files under:
 
 ```html
 <link rel="stylesheet" href="{{.static}}blog/blog.css">
@@ -31,17 +31,17 @@ In a view, `ctx.static_url("blog/blog.css")` returns the same URL.
 
 ## Hashed URLs
 
-Files are served under `[static] url` plus a hash of every static file's path
-and content: `/static/3f9a12c4e5b6/blog/blog.css`. When any file is added,
-removed or changed, the hash changes, and so does every URL. That lets Wings
+Wings serves files under `[static] url` plus a hash of every static file's path
+and content: `/static/3f9a12c4e5b6/blog/blog.css`. When you add, remove
+or change any file, the hash changes, and so does every URL. That lets Wings
 send them with `Cache-Control: public, max-age=31536000, immutable`: a browser
 caches each file for a year, never requests it again, and never shows an old
 one.
 
-The hash is computed when the site starts, so restart `wings run` after
+The site computes the hash when it starts, so restart `wings run` after
 adding or changing a static file.
 
-## Where Files Are Found
+## Where Wings Looks for Files
 
 | In order | Folder |
 |---|---|

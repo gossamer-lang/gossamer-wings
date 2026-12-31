@@ -15,12 +15,12 @@ Events during a request, and the observers notified of them ([Observers and midd
 pub enum Event
 ```
 
-A point in a request's handling that observers are notified of.
+A point in a request's handling that the site tells observers about.
 
 | Variant | Meaning |
 |---|---|
 | `Matched { route: String, method: String, path: String }` | A route matched the request: its name (or pattern), method, and path. |
-| `Answered { route: String, status: i64, micros: i64 }` | The response was sent: the route's name ("" if none matched), the status, and the time since the request arrived, in microseconds. |
+| `Answered { route: String, status: i64, micros: i64 }` | The site sent the response: the route's name ("" if none matched), the status, and the time since the request arrived, in microseconds. |
 | `Failed { route: String, error: String }` | The route's view returned an error. |
 | `NotFound { method: String, path: String }` | No route matched the request's path. |
 

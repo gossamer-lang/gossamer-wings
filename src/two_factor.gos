@@ -57,7 +57,7 @@ pub fn remove(conn: &mut db::Db, user_id: i64) -> Result<(), errors::Error> {
 }
 
 /// Replaces user `user_id`'s recovery codes with `RECOVERY_CODES` new ones,
-/// and returns them; only their digests are stored.
+/// and returns them; the table stores only their digests.
 pub fn new_recovery_codes(site: Frozen<Site>, conn: &mut db::Db, user_id: i64) -> Result<Vec<String>, errors::Error> {
     sqlx::exec(conn, query::delete("auth_tokens").where_eq("user_id", user_id).where_eq("kind", "recovery"))?
     let mut codes: Vec<String> = #[]
@@ -73,8 +73,8 @@ pub fn new_recovery_codes(site: Frozen<Site>, conn: &mut db::Db, user_id: i64) -
 }
 
 /// Whether `code` is user `user_id`'s current app code or one of their
-/// recovery codes. An app code is accepted once: a later code must come
-/// from a later time step. A recovery code is used up.
+/// recovery codes. An app code works once: a later code must come from a later
+/// time step. A recovery code works once too.
 pub fn check(site: Frozen<Site>, conn: &mut db::Db, user_id: i64, code: String) -> Result<bool, errors::Error> {
     let Some(e) = sqlx::optional::<Enrolment>(conn, query::select("auth_totp").where_eq("user_id", user_id))? else {
         return Ok(false)

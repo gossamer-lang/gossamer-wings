@@ -17,7 +17,7 @@ use {
 /// The query parameter for the page number.
 pub const PARAM: String = "page"
 
-/// One page of a longer list. Pages are numbered from 1.
+/// One page of a longer list. Page numbers start at 1.
 #[derive(Debug, PartialEq)]
 pub struct Page<T> {
     pub items: Vec<T>
@@ -39,8 +39,8 @@ pub struct Page<T> {
     /// The position of the page's last item in the whole list; 0 for an empty
     /// list.
     pub end_index: i64
-    /// The pages to link to, near this one and at both ends, with gaps where
-    /// numbers are skipped.
+    /// The pages to link to, near this one and at both ends, with gaps for
+    /// skipped numbers.
     pub links: Vec<Link>
 }
 
@@ -59,7 +59,7 @@ const AROUND: i64 = 3
 const ENDS: i64 = 2
 
 /// The page number in `r`'s `?page=`: 1 if missing or not a number. A number
-/// past the last page becomes the last page when the page is built.
+/// past the last page becomes the last page when the site builds the page.
 pub fn number(r: http::Request) -> i64 {
     for (key, value) in r.query_pairs {
         if key == PARAM {

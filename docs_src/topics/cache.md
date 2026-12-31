@@ -29,20 +29,20 @@ cache runs unchanged without it.
 urls::get("archive/", cache::page(archive, ttl_secs: 600))
 ```
 
-A request for the same address within that time is served from the cache,
-without running the view. Only responses that are safe to reuse are cached:
+The cache serves a request for the same address within that time, without
+running the view. It keeps only responses that are safe to reuse:
 
 - a `GET` or `HEAD` of a route with no session;
 - a `200` that sets no cookie, and whose `Cache-Control` does not forbid it
   (`no-store`, `private`).
 
-A response that varies by a request header (`Vary: Accept-Language`) is cached
-once for each value of that header.
+The cache keeps a response that varies by a request header
+(`Vary: Accept-Language`) once for each value of that header.
 
 ## Values
 
 ```gossamer
-// Text, made only when it is not kept.
+// Text: the closure runs only on a cache miss.
 let html = cache::get_or_set(ctx, "sidebar", || ctx.site.templates.render("sidebar.html", data), ttl_secs: 60)?
 
 // Any value with a JSON form.

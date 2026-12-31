@@ -13,7 +13,7 @@ Tests send the same requests and check the responses every time.
 `wings::test::client(apps)` builds the site with a fresh, migrated database,
 and sends requests through it without opening a port. It keeps cookies, as a
 browser does, and fills in the CSRF token when a form has none. Each client
-has a separate database, removed when the test ends.
+has a separate database, which it removes when the test ends.
 
 Write `tests/blog.gos`:
 
@@ -108,7 +108,7 @@ fn deleting_a_post_deletes_its_comments() -> Result<(), errors::Error> {
 ```
 
 - Each `POST` follows a `GET` of the post page, as in a browser. The `GET`
-  sets the CSRF cookie that the form's token is checked against.
+  sets the CSRF cookie that Wings checks the form's token against.
 - The comment test also checks escaping: the `<b>` a visitor typed comes back
   as text.
 - The last test checks the `Cascade` the comments migration declared.
@@ -135,8 +135,8 @@ production. Run both before you ship. `gos test --run comment` runs only the
 tests whose names match.
 
 To run the same tests on PostgreSQL, build with the `postgres` feature and
-name a database the tests may use. Each client gets a fresh schema in it,
-dropped afterwards:
+name a database the tests may use. Each client makes a fresh schema in it
+and drops it afterwards:
 
 ```sh
 WINGS_TEST_POSTGRES_URL="host=/var/run/postgresql dbname=mysite_test" gos test --features postgres

@@ -16,20 +16,20 @@ wings build
 
 writes `dist/NAME-VERSION`, from `project.toml`:
 
-- the program, built with `--release` for the database set in
-  `[database] driver`;
+- the program, built with `--release` for the database
+  `[database] driver` names;
 - the templates, static files, and the folders each app lists in
   `App { folders: .. }`;
-- `settings.toml`, with `debug` off and the secret key removed. Everything
-  else, including comments, is kept.
+- `settings.toml`, with `debug` off and without the secret key. It keeps
+  everything else, comments included.
 
 ```sh
 wings build --target x86_64-unknown-linux-musl   # for another platform
 wings build --features search                     # turn on the project's features
 ```
 
-A folder outside the project can't be packed and is reported as an error.
-`wings build` won't overwrite an existing folder: raise the version, or
+`wings build` can't pack a folder outside the project, and reports it as an
+error. It won't overwrite an existing folder: raise the version, or
 remove the folder.
 
 ## Configuring
@@ -57,7 +57,7 @@ In the built folder:
 ./mysite run
 ```
 
-`run` serves until the process is stopped. Run `migrate` before starting a
+`run` serves until you stop the process. Run `migrate` before starting a
 new version. The program also takes the project commands `wings` has
 (`routes`, `check`, `createsuperuser`, `clearcache`, `agent-key`) and any the
 apps add.
@@ -85,7 +85,7 @@ WantedBy=multi-user.target
 
 Serve HTTPS from the program with `[tls]` ([Serve HTTPS](../howto/https.md)),
 or from a reverse proxy in front of it ([Run behind a proxy](../howto/proxy.md)).
-Cookies go over HTTPS only on a live site, so one of the two is needed.
+Cookies go over HTTPS only on a live site, so a live site needs one of the two.
 
 ## One Server or Several
 
@@ -116,8 +116,8 @@ host's zone database; if the image has none, set `tzdata = "all"` under
 - `debug` is off: `wings build` sets it.
 - `[secret] key` comes from `GOSWINGS_SECRET_KEY`, and is long and random.
 - HTTPS is in front of the site, and `[server] base_url` is its address.
-- Mail is set up, if the site uses password resets or sign-in codes.
+- Mail has a backend, if the site uses password resets or sign-in codes.
 - A superuser exists: `./mysite createsuperuser`.
-- The database is backed up: copy the terndb folder while the site is stopped,
+- The database has a backup: copy the terndb folder while the site is stopped,
   or use PostgreSQL's backup tools.
 - `gos test` and `gos test --native` pass.

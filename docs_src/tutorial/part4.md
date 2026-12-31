@@ -6,7 +6,7 @@ description: Add a comments table in a second migration, then a comment form wit
 # Part 4: Forms
 
 Visitors will comment on posts. That takes a table, a form on the post page,
-and a view that checks what was sent and saves it.
+and a view that checks what the visitor sent and saves it.
 
 ## A Second Migration
 
@@ -166,7 +166,7 @@ fn show(r: http::Request, ctx: Ctx, id: i64, typed: form::Form<NewComment>) -> R
 ```
 
 `typed.view()` is the form as a template reads it: `.form.values.name` is
-what was typed in `name`, and `.form.errors.name` what was wrong with it. Both
+what the visitor typed in `name`, and `.form.errors.name` what was wrong with it. Both
 are empty for a new form.
 
 ## Handling the Post
@@ -187,8 +187,8 @@ fn comment(r: http::Request, input: PostId, ctx: Ctx) -> Result<http::Response, 
 
 1. `form::bind_valid` reads the form fields into a `NewComment`, converting
    each to its field's type, then runs `validate`.
-2. If anything is wrong, the post page is shown again with what was typed and
-   what was wrong.
+2. If anything is wrong, the view shows the post page again with what the
+   visitor typed and what was wrong.
 3. Otherwise the view checks the post is published, saves the comment, and
    responds with `redirect`, a `303 See Other` to the post. Redirecting after a
    successful post stops a reload from posting the form twice.

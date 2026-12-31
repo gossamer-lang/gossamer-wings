@@ -5,7 +5,7 @@ description: Move Gossamer Wings sessions from signed cookies into a database ta
 
 # Keep Sessions in the Database
 
-By default a session is stored in a signed cookie: the server stores nothing,
+By default a session lives in a signed cookie: the server stores nothing,
 and can't end a session before it expires. Storing sessions in a table lets
 the server end them, and keeps cookies small.
 
@@ -48,7 +48,7 @@ the current one.
 
 ## Expired Sessions
 
-A session lasts `[sessions] max_age_secs`, two weeks by default, and an
-expired one is never read again. The store removes expired sessions from the
+A session lasts `[sessions] max_age_secs`, two weeks by default, and the
+store never reads an expired one. The store removes expired sessions from the
 table about once an hour, when a new session starts;
 `sessions::remove_expired(&mut conn)` removes them at once.

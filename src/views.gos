@@ -14,8 +14,8 @@ pub struct HttpError {
     pub status: i64
     /// What went wrong, shown on the error page only in debug mode.
     pub message: String
-    /// The call stack where the error was raised, shown on the debug page;
-    /// empty unless the site runs in debug mode.
+    /// The call stack that raised the error, shown on the debug page; empty
+    /// unless the site runs in debug mode.
     pub trace: String = ""
 }
 
@@ -43,7 +43,7 @@ impl From<errors::Error> for HttpError {
     }
 }
 
-/// What every request shares: the settings, the routes, the templates, the
+/// What every request reads: the settings, the routes, the templates, the
 /// database pool, and the URL prefix for static files.
 pub struct Site {
     pub settings: Settings
@@ -124,9 +124,9 @@ pub struct State {
     pub bearer: bool = false
 }
 
-/// One request's context, passed to its view along with the request. The
-/// site is built once and never changed afterwards, so every request shares
-/// it.
+/// One request's context, passed to its view along with the request. Wings
+/// builds the site once and never changes it afterwards, so every request
+/// reads the same one.
 pub struct Ctx {
     pub site: Frozen<Site>
     /// The route pattern's captures, by name.
@@ -160,7 +160,7 @@ impl Ctx {
     }
 
     /// A connection from the pool for this request; it returns to the pool
-    /// when its last reference is dropped.
+    /// when nothing refers to it any longer.
     pub fn db(&self) -> Result<crate::db::Db, errors::Error> {
         match self.site.pool {
             Some(p) => p.acquire()
@@ -201,7 +201,7 @@ impl Ctx {
         Ok(())
     }
 
-    /// Ends the session: its data is deleted and its cookie removed.
+    /// Ends the session: deletes its data and removes its cookie.
     pub fn end_session(&self) -> Result<(), errors::Error> {
         let state = self.stateful()?
         let _ = state.update(|mut st| {
@@ -266,9 +266,9 @@ pub fn render_with<T>(ctx: Ctx, name: String, data: T, extra: Vec<(String, json:
     Ok(html_response(200, ctx.site.templates.render(name, page)?))
 }
 
-/// Like `render`, but each value in `html` is inserted without escaping. Use
-/// it for HTML the site produced or sanitized itself, such as rendered
-/// Markdown; anything a visitor wrote belongs in `data`, which is escaped. A
+/// Like `render`, but inserts each value in `html` without escaping. Use it
+/// for HTML the site produced or sanitized itself, such as rendered Markdown;
+/// anything a visitor wrote belongs in `data`, which the template escapes. A
 /// template may use these values only between tags, not inside one. `extra`
 /// works as in `render_with`.
 pub fn render_html<T>(ctx: Ctx, name: String, data: T, html: Vec<(String, String)>, extra: Vec<(String, json::Value)> = #[]) -> Result<http::Response, HttpError> {
@@ -338,9 +338,8 @@ struct ErrorPage {
 
 /// The error page for `err` in response to `r`: the template
 /// `errors/<status>.html` if the site has one, plain text otherwise. The
-/// message is shown only in debug mode, so error details never reach visitors
-/// of a live site. In debug mode, a server error or a 404 shows the debug
-/// page.
+/// message shows only in debug mode, so error details never reach visitors of
+/// a live site. In debug mode, a server error or a 404 shows the debug page.
 pub fn error_page(site: Frozen<Site>, r: http::Request, err: HttpError) -> http::Response {
     if site.settings.server.debug && (err.status >= 500 || err.status == 404) {
         return debug::page(site, r, err)
@@ -362,9 +361,9 @@ pub fn error_page(site: Frozen<Site>, r: http::Request, err: HttpError) -> http:
     http::Response::text(err.status, f"{err.status} {message}")
 }
 
-/// The site's address, for links used outside the site: `[server]
-/// base_url`, or the scheme and host `r` was sent to (through the proxies in
-/// `[server] trusted_proxies`). It has no trailing `/`.
+/// The site's address, for links used outside the site: `[server] base_url`,
+/// or the scheme and host of `r` (through the proxies in `[server]
+/// trusted_proxies`). It has no trailing `/`.
 pub fn site_url(ctx: Ctx, r: http::Request) -> String {
     let server = ctx.site.settings.server
     if server.base_url != "" {
@@ -374,7 +373,7 @@ pub fn site_url(ctx: Ctx, r: http::Request) -> String {
 }
 
 /// `path` on this site as an absolute URL (see `site_url`); an absolute URL
-/// is returned unchanged.
+/// comes back unchanged.
 pub fn absolute(ctx: Ctx, r: http::Request, path: String) -> String {
     if path.starts_with("https://") || path.starts_with("http://") { path } else { site_url(ctx, r) + path }
 }

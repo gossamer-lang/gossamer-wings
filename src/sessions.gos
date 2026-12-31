@@ -1,4 +1,4 @@
-// Where sessions are stored, as set by `[sessions] store`: `cookie` stores the
+// Where sessions live, as `[sessions] store` sets: `cookie` stores the
 // whole session in a cookie signed with the site's key; `database` stores it
 // in the `wings_sessions` table, with only its signed id in the cookie, so the
 // server can end sessions (for example, all sessions of a user whose password
@@ -46,8 +46,8 @@ pub fn app() -> App {
     }
 }
 
-/// Whether cookies are sent over HTTPS only: `[sessions] secure`, except in
-/// debug mode, where the development server uses HTTP.
+/// Whether cookies go over HTTPS only: `[sessions] secure`, except in debug
+/// mode, where the development server uses HTTP.
 pub fn cookie_secure(settings: Settings) -> bool {
     settings.sessions.secure && !settings.server.debug
 }

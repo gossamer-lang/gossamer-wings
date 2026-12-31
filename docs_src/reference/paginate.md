@@ -15,7 +15,7 @@ One page of a longer list, with links to the others ([Pagination](../topics/pagi
 pub struct Page<T>
 ```
 
-One page of a longer list. Pages are numbered from 1.
+One page of a longer list. Page numbers start at 1.
 
 | Field | Meaning |
 |---|---|
@@ -30,7 +30,7 @@ One page of a longer list. Pages are numbered from 1.
 | `next: i64` | The next page's number; 0 on the last page. |
 | `start_index: i64` | The position of the page's first item in the whole list, from 1; 0 for an empty list. |
 | `end_index: i64` | The position of the page's last item in the whole list; 0 for an empty list. |
-| `links: Vec<Link>` | The pages to link to, near this one and at both ends, with gaps where numbers are skipped. |
+| `links: Vec<Link>` | The pages to link to, near this one and at both ends, with gaps for skipped numbers. |
 
 ### `Link`
 
@@ -54,7 +54,7 @@ A page to link to, or a gap between two non-adjacent pages.
 pub fn number(r: http::Request) -> i64
 ```
 
-The page number in `r`'s `?page=`: 1 if missing or not a number. A number past the last page becomes the last page when the page is built.
+The page number in `r`'s `?page=`: 1 if missing or not a number. A number past the last page becomes the last page when the site builds the page.
 
 ### `pages`
 

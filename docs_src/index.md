@@ -54,7 +54,7 @@ hide:
 
 # Gossamer Wings
 
-<p class="tagline">A high performance high correctness full-stack web framework for Gossamer.</p>
+<p class="tagline">A high-performance, high-correctness full-stack web framework for Gossamer.</p>
 
 <div class="button-row">
   <a href="installation/" class="primary">Get Wings</a>
@@ -122,7 +122,7 @@ Users, sign-in and permissions, an admin site, sessions, CSRF protection, forms,
 
 ## Built With
 
-Wings is written in [Gossamer](https://github.com/gossamer-lang/gossamer) on its
+Wings runs on [Gossamer](https://github.com/gossamer-lang/gossamer)'s
 `std::http` server and `html::template`. It uses
 [sqlx-gos](https://github.com/gossamer-lang/sqlx-gos) for typed queries and migrations,
 [web-gos](https://github.com/gossamer-lang/web-gos) for MCP, sessions, CSRF and tokens,

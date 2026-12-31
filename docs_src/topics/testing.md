@@ -6,7 +6,7 @@ description: Test a Gossamer Wings site with its in-process test client - a fres
 # Testing
 
 `wings::test::client(apps)` builds the site with a fresh, migrated database,
-and sends requests through it in-process, with no port opened:
+and sends requests through it in-process, without opening a port:
 
 ```gossamer
 use {std::errors, blog, wings::{auth, test}}
@@ -57,14 +57,14 @@ posting it, as a browser would.
 | `c.sent_mail()` | The mail the site sent, oldest first |
 | `c.cookie(name)` | The value of a cookie the site set |
 | `test::location(r)` | The `Location` of a redirect |
-| `test::header(r, name)` | A response header, matched case-insensitively |
+| `test::header(r, name)` | A response header, whatever its case |
 
 A response's `status` and `body` are fields.
 
 ## The Database
 
-Each client has a separate database: a fresh terndb folder, removed when the
-test ends. Tests do not see each other's rows, and run in any order.
+Each client has a separate database: a fresh terndb folder, which it removes
+when the test ends. Tests do not see each other's rows, and run in any order.
 
 A test that needs a database without a site can create one:
 
@@ -74,8 +74,8 @@ let _db = test::database(&mut settings)?
 wings::db::migrate(settings, blog::app().migrations)?
 ```
 
-`test::database` points `settings` at a fresh database, which is removed when
-the handle `_db` is dropped. Keep `_db` alive as long as the test uses the
+`test::database` points `settings` at a fresh database, and removes it when
+the handle `_db` goes out of scope. Keep `_db` alive as long as the test uses the
 database.
 
 ## On PostgreSQL
@@ -86,8 +86,8 @@ Build with the `postgres` feature and name a database the tests may use:
 WINGS_TEST_POSTGRES_URL="host=/var/run/postgresql dbname=mysite_test" gos test --features postgres
 ```
 
-Each client gets a fresh schema in that database, dropped when the client is
-done.
+Each client makes a fresh schema in that database and drops it when it
+finishes.
 
 ## Native Tests
 

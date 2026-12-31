@@ -54,8 +54,8 @@ gos build --release --features postgres
 WINGS_TEST_POSTGRES_URL="host=/var/run/postgresql dbname=mysite_test" gos test --features postgres
 ```
 
-Tests on PostgreSQL get a fresh schema per test client in the database set in
-`WINGS_TEST_POSTGRES_URL`, dropped afterwards.
+On PostgreSQL, each test client makes a fresh schema in the database
+`WINGS_TEST_POSTGRES_URL` names, and drops it afterwards.
 
 ## What Changes
 

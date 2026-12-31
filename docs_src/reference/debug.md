@@ -15,7 +15,7 @@ The pages a site in debug mode shows on a failure ([Debugging](../topics/debuggi
 pub fn start()
 ```
 
-For a site in debug mode, turns on call stacks for errors views return, and prints each panic with the call stack where it was raised. Both slow down every failure, so a live site never turns them on.
+For a site in debug mode, turns on call stacks for errors views return, and prints each panic with the call stack that raised it. Both slow down every failure, so a live site never turns them on.
 
 ### `trace`
 
@@ -31,7 +31,7 @@ The caller's call stack, if `start` has run; "" otherwise.
 pub fn panic_page(site: Frozen<Site>, r: http::Request, p: http::Panic) -> http::Response
 ```
 
-The debug page for the panic `p` in a view of `site` handling `r`: its message, and the call stack where it was raised.
+The debug page for the panic `p` in a view of `site` handling `r`: its message, and the call stack that raised it.
 
 ### `page`
 

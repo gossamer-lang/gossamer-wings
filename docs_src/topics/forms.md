@@ -1,6 +1,6 @@
 ---
 title: Forms and validation
-description: Bind HTML forms to structs in Gossamer Wings, validate them field by field, show them again with what was typed and what was wrong, and protect them with CSRF tokens.
+description: Bind HTML forms to structs in Gossamer Wings, validate them field by field, show them again with what the visitor typed and what was wrong, and protect them with CSRF tokens.
 ---
 
 # Forms and Validation
@@ -11,8 +11,8 @@ Wings has two ways to read what a request sends:
   and returns a 400 if the request doesn't match. Use it for APIs and links,
   where a bad request is the client's mistake
   ([URLs and routing](urls.md#typed-input)).
-- **Forms** (`web::form`) bind inside the view and keep what was typed and
-  any errors, so the page can be shown again. Use them for pages people fill
+- **Forms** (`web::form`) bind inside the view and keep what the visitor
+  typed and any errors, so the view can show the page again. Use them for pages people fill
   in.
 
 ## Binding a Form
@@ -38,10 +38,10 @@ fn signup(r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError> {
 
 `form::bind::<T>(r)` reads the request's fields (from a URL-encoded or
 multipart body, or a `GET` form's query) into a `T`, converting each to its
-declared type. Problems, such as a number that doesn't parse or a missing
-required field, are recorded against their field.
+declared type. It records each problem, such as a number that doesn't parse
+or a missing required field, against its field.
 
-- A checkbox that is not ticked sends nothing, so a `bool` field the form
+- An unticked checkbox sends nothing, so a `bool` field the form
   leaves out is `false`.
 - A number field left empty takes the field's default, or `None` for an
   `Option`.
@@ -86,8 +86,8 @@ characters it must contain, and a list of passwords to refuse.
 
 ## Showing a Form Again
 
-`typed.view()` gives every field of `T` an entry in both maps (empty when
-nothing was typed or nothing is wrong), so a template can read any field
+`typed.view()` gives every field of `T` an entry in both maps (empty for a
+field with no text or no problem), so a template can read any field
 without checking first:
 
 ```html
@@ -101,8 +101,8 @@ without checking first:
 </form>
 ```
 
-`typed.view(["password"])` leaves the named fields empty, so a password is
-never sent back to the browser. For a new form, `form::Form::<Signup> {}.view()`
+`typed.view(["password"])` leaves the named fields empty, so a password
+never goes back to the browser. For a new form, `form::Form::<Signup> {}.view()`
 is all empty.
 
 ## CSRF
@@ -129,8 +129,8 @@ splits the body into parts, each with a `name`, `filename` and `content`. To
 store uploads, use [Uploads](media.md), which checks type and size. The CSRF
 token goes in a field of the same form.
 
-## After a Form Is Handled
+## After Handling a Form
 
 When a form succeeds, respond with `redirect` (a `303 See Other`) so
 reloading the next page doesn't send the form again. When it has problems,
-show the page again, filled with what was typed.
+show the page again, filled with what the visitor typed.

@@ -10,9 +10,9 @@ use {
 static TRACING: AtomicBool = AtomicBool::new(false)
 static HOOKED: AtomicBool = AtomicBool::new(false)
 
-/// For a site in debug mode, turns on call stacks for errors views return,
-/// and prints each panic with the call stack where it was raised. Both slow
-/// down every failure, so a live site never turns them on.
+/// For a site in debug mode, turns on call stacks for errors views return, and
+/// prints each panic with the call stack that raised it. Both slow down every
+/// failure, so a live site never turns them on.
 pub fn start() {
     TRACING.store(true)
     if HOOKED.compare_exchange(false, true) {
@@ -30,7 +30,7 @@ fn record_panic(message: String) {
 }
 
 /// The debug page for the panic `p` in a view of `site` handling `r`: its
-/// message, and the call stack where it was raised.
+/// message, and the call stack that raised it.
 pub fn panic_page(site: Frozen<Site>, r: http::Request, p: http::Panic) -> http::Response {
     page(site, r, HttpError { status: 500, message: f"panic: {p.message}", trace: p.backtrace })
 }

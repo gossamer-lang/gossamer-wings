@@ -21,8 +21,8 @@ pub struct Templates {
     cache: MutexCell<Map<String, String>>
 }
 
-/// Templates looked up in `dirs`, in order; with `reload`, they are read again
-/// on every render.
+/// Templates looked up in `dirs`, in order; with `reload`, every render reads
+/// them again.
 pub fn new(dirs: Vec<String>, reload: bool) -> Templates {
     Templates { dirs, reload, embedded: {}, cache: MutexCell::new({}) }
 }
@@ -41,9 +41,9 @@ impl Templates {
     }
 
     /// Every template in the folders and the embedded set, as `(name,
-    /// folder)`: the name a view renders it by, and where it is read from
-    /// (`embedded` for an embedded template). A name in two folders is listed
-    /// once, from the folder searched first.
+    /// folder)`: the name a view renders it by, and the folder it comes from
+    /// (`embedded` for an embedded template). A name in two folders appears
+    /// once, from the first folder in the search order.
     pub fn names(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = self.embedded.keys().map(|k| (k, "embedded"))
         for dir in self.dirs {

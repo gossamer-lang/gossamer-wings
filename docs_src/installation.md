@@ -104,10 +104,10 @@ Each package has a `.sha256` file beside it on the releases page.
     folder. It runs in Terminal, clears the download quarantine, and asks for
     your password to put `wings` in `/usr/local/bin`.
 
-    The script is not notarized, so macOS blocks it the first time it is
-    opened. Choose **Done**, open **System Settings > Privacy & Security**,
+    The script is not notarized, so macOS blocks it the first time you
+    open it. Choose **Done**, open **System Settings > Privacy & Security**,
     choose **Open Anyway** beside `install.command`, then **Open**. Or run it
-    from Terminal, where it is not checked:
+    from Terminal, which skips the check:
 
     ```sh
     bash install.command
@@ -172,6 +172,6 @@ url = "host=127.0.0.1 user=app dbname=mysite"
 ```
 
 `wings run`, `wings migrate`, `wings build` and the other project commands
-need nothing more. The driver is compiled in: the `wings` command turns on the
+need nothing more. The `wings` command compiles the driver in: it turns on the
 project's `postgres` feature, which `wings new` declares. When you run `gos`
 yourself, pass the feature: `gos build --release --features postgres`.

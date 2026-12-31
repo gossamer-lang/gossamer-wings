@@ -43,8 +43,8 @@ fn main() {
 }
 ```
 
-`wings::main` reads `settings.toml` and runs the command the program was
-started with, such as serving the site, applying migrations or listing routes.
+`wings::main` reads `settings.toml` and runs the command you gave the
+program, such as serving the site, applying migrations or listing routes.
 
 ## Run It
 
@@ -61,7 +61,7 @@ Open <http://127.0.0.1:8000/> and you will see the pages app's index page.
 again after you change the code.
 
 `settings.toml` starts in development mode, with `debug = true`. In
-development mode templates are read again on every request, and a failure
+development mode Wings reads templates again on every request, and a failure
 shows a page with the error, the call stack and the request. A live site
 never shows these.
 
@@ -70,8 +70,8 @@ never shows these.
 A **project** is the site: its settings and the list of apps it runs. An
 **app** is one part of the site: its routes, its tables, its templates and its
 static files. The admin site and user accounts are apps that come with Wings.
-Your apps sit beside them, and an app written for one site can be listed in
-another.
+Your apps sit beside them, and another site can list an app you wrote for
+this one.
 
 Add an app for the blog:
 

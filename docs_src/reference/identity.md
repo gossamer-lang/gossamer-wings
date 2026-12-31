@@ -96,7 +96,7 @@ The account for `p`: the user its identity is linked to; else, with `link_by_ema
 pub fn jwt_backend() -> Backend
 ```
 
-The `jwt` backend: bearer tokens `[jwt]` describes, from the issuer's key set, `[jwt] public_key`, or `[jwt] secret`. The token's scopes (`scope` or `scp`) are added to the user's permissions as `scope:<name>`.
+The `jwt` backend: bearer tokens `[jwt]` describes, from the issuer's key set, `[jwt] public_key`, or `[jwt] secret`. It adds the token's scopes (`scope` or `scp`) to the user's permissions as `scope:<name>`.
 
 ### `verify_jwt`
 

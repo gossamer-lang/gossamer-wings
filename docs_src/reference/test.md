@@ -33,7 +33,7 @@ A site under test, and the cookies a browser would keep.
 | `get_with(&mut self, target: String, headers: Vec<(String, String)>) -> http::Response` | The response to a `GET` of `target` with extra `headers`. |
 | `post_files(&mut self, target: String, fields: Vec<(String, String)>, files: Vec<(String, String, Vec<u8>)>) -> http::Response` | The response to a `multipart/form-data` `POST` of `fields` and `files` (each a field name, a file name and the bytes) to `target`, as a file upload form sends it, with the CSRF token as a field. |
 | `json(&mut self, method: String, target: String, body: String) -> http::Response` | The response to a `method` request to `target` with a JSON `body`, with the CSRF token in its header. |
-| `request(&mut self, r: http::Request) -> http::Response` | The response to `r`, sent with the client's cookies; any cookies the response sets are kept. |
+| `request(&mut self, r: http::Request) -> http::Response` | The response to `r`, sent with the client's cookies; the client keeps any cookies the response sets. |
 
 ### `TestDatabase`
 
@@ -41,7 +41,7 @@ A site under test, and the cookies a browser would keep.
 pub struct TestDatabase
 ```
 
-A database for one test: a new terndb folder, or, with the `postgres` feature, a new schema in `WINGS_TEST_POSTGRES_URL`. It is deleted when the last copy of the handle is dropped.
+A database for one test: a new terndb folder, or, with the `postgres` feature, a new schema in `WINGS_TEST_POSTGRES_URL`. The last copy of the handle deletes it when it goes out of scope.
 
 Implements: `Drop`.
 
@@ -77,7 +77,7 @@ A redirect's `Location` header; "" for any other response.
 pub fn header(r: http::Response, name: String) -> String
 ```
 
-The value of `r`'s header `name`, matched case-insensitively; "" if absent.
+The value of `r`'s header `name`, whatever its case; "" if absent.
 
 ## Constants
 

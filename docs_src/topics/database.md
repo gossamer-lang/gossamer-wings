@@ -7,10 +7,10 @@ description: Gossamer Wings databases - terndb and PostgreSQL, connections, the 
 
 ## Choosing a Database
 
-A Wings site uses one of two databases, chosen while compiling:
+A Wings site compiles in one of two databases:
 
 - **terndb**, the default: an embedded database written in Gossamer. It stores
-  its files in the folder set by `[database] url` (`data` by default) and needs
+  its files in the folder `[database] url` names (`data` by default) and needs
   nothing installed. It suits a site on one server.
 - **PostgreSQL**, through the pipelined driver pgsql-gos, for a site on several
   servers or one that already has a PostgreSQL database.
@@ -22,7 +22,7 @@ url = "host=127.0.0.1 user=app dbname=mysite"
 pool = 8
 ```
 
-`wings` builds the project for the driver named in `[database] driver`, so
+`wings` builds the project for the driver `[database] driver` names, so
 queries call the driver directly. [Use PostgreSQL](../howto/postgresql.md)
 has the steps.
 
@@ -44,7 +44,7 @@ nothing uses it. Outside a view, in a command or a test,
 ## Rows as Structs
 
 A query's rows decode into a struct that derives `Default`. Each field reads
-the column with the same name, and columns without a field are skipped:
+the column with the same name, and decoding skips columns without a field:
 
 ```gossamer
 #[derive(Default)]
@@ -68,9 +68,8 @@ A column that may be NULL decodes into an `Option` of its type.
 
 ## The Query Builder
 
-Statements are built from values, which are always passed as bound
-arguments, never pasted into SQL, so a value can't change what a statement
-does.
+The builder passes every value as a bound argument and never pastes one into
+SQL, so a value can't change what a statement does.
 
 ```gossamer
 use {sqlx, sqlx::query, sqlx::query::Op}
@@ -108,13 +107,13 @@ A select narrows and orders with:
 | `.order_by(column)`, `.order_by_desc(column)` | Sorts, smallest or largest first |
 | `.limit(n)`, `.offset(n)` | Keeps at most `n` rows; skips the first `n` |
 
-Conditions are joined by `AND`. A comparison with NULL is never true, on
+`AND` joins the conditions. A comparison with NULL is never true, on
 terndb as on PostgreSQL: `.filter("published", Op::Le, now)` leaves out rows whose
 `published` is NULL.
 
 `Like` and `ILike` take a pattern, where `%` stands for any run of characters
 and `_` for any one; `ILike` ignores case. `query::contains_pattern(word)`
-makes a pattern that finds `word` anywhere, with any `%` and `_` in it matched
+makes a pattern that finds `word` anywhere, and matches any `%` and `_` in it
 literally:
 
 ```gossamer
@@ -131,11 +130,11 @@ let rows = sqlx::fetch_all::<Line>(&mut db, "SELECT p.title, u.username FROM blo
 ```
 
 `fetch_all`, `fetch_one` and `fetch_optional` read rows like the builder's
-functions. The text is sent as written, so it only works on one database
+functions. The database gets the text as written, so it only works on one database
 (terndb, for example, has no joins). `query::raw(driver, text, args)` makes a
 statement for one driver; the builder's functions refuse it on any other.
 
-A statement whose shape never changes can be rendered once, while compiling:
+A statement whose shape never changes renders once, while compiling:
 
 ```gossamer
 const BY_ID: String = comptime { sqlx::query::select("blog_posts").where_eq("id", 0).sql(wings::db::dialect()) }
@@ -179,5 +178,5 @@ other two. Each works the same on terndb and PostgreSQL.
 ## Without a Database
 
 A site with no migrations and no `[database]` section has no database.
-Nothing is created on disk, `wings migrate` says no app declares a table, and
+It creates nothing on disk, `wings migrate` says no app declares a table, and
 `ctx.db()` returns an error explaining how to add one.

@@ -50,11 +50,11 @@ export GOSWINGS_SERVER_ADDR=0.0.0.0:8000
 ./mysite run
 ```
 
-Any setting can be given as an environment variable named
-`GOSWINGS_<SECTION>_<KEY>`, so secrets stay out of files. The **secret
+An environment variable named `GOSWINGS_<SECTION>_<KEY>` sets any setting,
+so secrets stay out of files. The **secret
 key** signs session cookies, CSRF tokens and mailed links. Keep it the same
-across restarts and across every server of the site, or signed-in visitors
-are signed out.
+across restarts and across every server of the site, or the site signs
+its visitors out.
 
 The program accepts the same commands as `wings` does in the project:
 `./mysite routes`, `./mysite check`, `./mysite createsuperuser`.
@@ -64,11 +64,11 @@ The program accepts the same commands as `wings` does in the project:
 With `debug = false`:
 
 - an error page shows the status, not what failed;
-- templates are read once and kept;
+- the site reads each template once and keeps it;
 - session and CSRF cookies go over HTTPS only (`[sessions] secure`), so put
   the site behind HTTPS: [Serve HTTPS](../howto/https.md) or
   [Run behind a proxy](../howto/proxy.md);
-- the development tools for coding agents are turned off.
+- the development tools for coding agents are off.
 
 [Deployment](../topics/deployment.md) covers PostgreSQL, several servers,
 uploads and the cache on a live site.
@@ -103,7 +103,7 @@ tools: #[agents::tool::<views::Search, views::Found>("search-posts", "Published 
 
 In development, `wings mcp` lists the tool next to the development tools, so a
 coding agent can call it while it works on the site. A live site accepts agents
-once `[agents] enabled = true` is set, each with an API key from
+once you set `[agents] enabled = true`, each with an API key from
 `wings agent-key USER`. [Agents](../agents.md) has the details.
 
 ## Done

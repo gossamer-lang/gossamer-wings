@@ -65,7 +65,7 @@ Removes the value stored under `key`.
 pub fn get_or_set(ctx: Ctx, key: String, make: Fn() -> Result<String, errors::Error>, ttl_secs: i64 = 0) -> Result<String, errors::Error>
 ```
 
-The value stored under `key`, or else the value `make` returns, which is stored for `ttl_secs` seconds.
+The value stored under `key`, or else the value `make` returns, which it stores for `ttl_secs` seconds.
 
 ### `get_value`
 
@@ -81,7 +81,7 @@ The value of type `T` stored under `key` (see `set_value`).
 pub fn set_value<T>(ctx: Ctx, key: String, value: T, ttl_secs: i64 = 0) -> Result<(), errors::Error>
 ```
 
-Stores `value`, of any type that can be encoded as JSON, under `key`.
+Stores `value`, of any type that encodes as JSON, under `key`.
 
 ### `clear`
 
@@ -97,7 +97,7 @@ Empties the cache described by `settings`: every entry, or with `expired` only e
 pub fn page(view: View, ttl_secs: i64 = 0) -> View
 ```
 
-`view` with its responses cached for `ttl_secs` seconds, so a request for the same address in that time is served without running the view. Only `GET` and `HEAD` requests on routes without a session are cached, and only `200` responses that set no cookie and whose `Cache-Control` allows it. A response that varies by request headers (`Vary`) is cached separately for each combination of their values; one that varies by every header (`Vary: *`) is not cached. With the cache off, `view` handles every request.
+`view` with its responses cached for `ttl_secs` seconds, so the cache serves a request for the same address in that time without running the view. It caches only `GET` and `HEAD` requests on routes without a session, and only `200` responses that set no cookie and whose `Cache-Control` allows it. It caches a response that varies by request headers (`Vary`) separately for each combination of their values, and never one that varies by every header (`Vary: *`). With the cache off, `view` handles every request.
 
 ## Constants
 

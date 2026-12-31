@@ -1,17 +1,17 @@
 # Gossamer Wings - Skill Card
 
 Read this before writing a Wings site. It covers what Wings adds; for the
-language, read `gossamer://skill-card` (the `gossamer` MCP server). When a
-question is not answered here, ask the tools (section 9) instead of guessing.
+language, read `gossamer://skill-card` (the `gossamer` MCP server). When this
+card does not cover a question, ask the tools (section 9) instead of guessing.
 
 ## 1. What Wings is
 
 A full-stack web framework written in Gossamer over `std::http`, `sqlx`, and
-`html::template`. A project is a Gossamer package whose program passes its
-apps to `wings::main`; the same program serves the site, applies migrations,
-and answers the development tools. terndb is the default database.
+`html::template`. A project is a Gossamer package whose `main` lists its apps and
+calls `wings::main` with them; the same program serves the site, applies
+migrations, and runs the development tools. terndb is the default database.
 `[database] driver = "postgres"` in `settings.toml` selects PostgreSQL. The
-driver is compiled in, so the `wings` command builds with the project's
+build compiles the driver in, so the `wings` command builds with the project's
 `postgres` feature when settings name it; a direct `gos` call passes
 `--features postgres` itself.
 
@@ -25,7 +25,7 @@ src/<app>/mod.gos     # pub fn app() -> wings::App
 src/<app>/views.gos   # views and the app's routes
 src/<app>/templates/  # the app's templates, searched before the project's
 src/<app>/static/     # the app's static files
-templates/ static/    # the project's own
+templates/ static/    # the project's templates and static files
 ```
 
 `wings new NAME` writes a project; `wings startapp NAME` adds an app and
@@ -43,18 +43,18 @@ the development tools work. A live site runs with it off. `[server] base_url`
 is the site's address in mailed links, feeds, and sitemaps
 (`views::absolute(ctx, r, path)`); empty takes it from the request.
 
-An app reads its own section with `settings::section::<T>(ctx.settings(), "blog")`.
+An app reads its section with `settings::section::<T>(ctx.settings(), "blog")`.
 
 `[server] middleware = ["request_id", "security_headers"]` wraps the whole
-site in `std::http` middleware, outermost first. Nothing is on unless listed,
+site in `std::http` middleware, outermost first. Nothing is on unless you list it,
 debug mode included. `gzip_level` (1 to 9, default 6) sets how hard
 `compress_gzip` compresses. Prefer a route policy (section 4) for what only some
 routes need.
 
 ## 4. Routes
 
-A route is a pattern, a handler, and a name. A path may answer several ways,
-one route each:
+A route is a pattern, a handler, and a name. One path may have several routes,
+one per kind of request:
 
 ```gossamer
 pub fn urls() -> Vec<urls::Route> {
@@ -68,7 +68,7 @@ pub fn urls() -> Vec<urls::Route> {
 ```
 
 - `get` / `post` / `put` / `delete` / `path` (any method) take a view.
-- `socket` takes `Fn(http::Request, websocket::Conn, Ctx)` and answers a
+- `socket` takes `Fn(http::Request, websocket::Conn, Ctx)` and handles a
   WebSocket upgrade on the same listener; a plain request to a socket-only
   path is 426.
 - `agent` exposes a view to agents as the MCP tool `name`, described by
@@ -96,18 +96,18 @@ fn post_detail(_r: http::Request, input: ShowPost, ctx: Ctx) -> Result<http::Res
 urls::get_with::<ShowPost>("posts/{id}", post_detail, name: POST)
 ```
 
-What a route requires is its policy, checked only on that route:
+A route's policy states what it requires, and Wings checks it only on that route:
 `urls::get("api/items", items, policy: Policy { cors: Some(middleware::CorsConfig::permissive()), cache: Some(middleware::CacheControl::no_store()) })`.
-A policy sets `cache`, `cors` (a preflight is answered for the route),
+A policy sets `cache`, `cors` (the route also handles the preflight),
 `security_headers`, `hsts`, `rate_limit` (a 429 past the budget),
 `max_body_bytes` (a 413 past it), `session` (the route keeps a session),
 `csrf` (an unsafe request needs the token: a 403 otherwise), `login`
 (`login_required()` / `login_required(permission: "blog.publish")`: a visitor
-not signed in is sent to `[auth] login_url`, one without the permission gets
+not signed in goes to `[auth] login_url`, one without the permission gets
 a 403), and `bearer` (`bearer_required(permission: ..)` for an API route: an
 `Authorization: Bearer` API key or JWT, no session, no CSRF token, a 401
 without one); `include(prefix, routes, policy: ..)` gives a group one, which a
-route's own fields override.
+route's fields override.
 
 `wings::main(apps, observers: #[events::log()])` tells observers about every
 request (`Matched`, `Answered` with its status and time, `Failed`,
@@ -125,10 +125,10 @@ fn post_detail(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError>
 }
 ```
 
-- `ctx.site` is the site, built once at startup and shared by every
-  request as a `Frozen<Site>`: read it (`ctx.site.settings`,
+- `ctx.site` is the site, built once at startup, which every request
+  reads as a `Frozen<Site>`: read it (`ctx.site.settings`,
   `ctx.site.urls`), never write it.
-- A view answers `Result<http::Response, HttpError>`. `?` on an
+- A view returns `Result<http::Response, HttpError>`. `?` on an
   `errors::Error` is a 500; `HttpError::bad_request(msg)`, `forbidden()`,
   and `not_found()` say otherwise. The error page shows the message only in
   debug mode, or for a status below 500. In debug mode a 500, a panic
@@ -148,7 +148,7 @@ fn post_detail(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError>
   `web::form::View`; templates read `.form.values.x` and `.form.errors.x`).
 - HTML the site made itself (rendered Markdown) goes into a page with
   `render_html::<T>(ctx, template, data, #[("html", web::markdown::render(text))])`,
-  read as `{{.html}}`; everything in `data` is escaped.
+  read as `{{.html}}`; the template escapes everything in `data`.
 - Languages: `[i18n] locales`, one `<language>.toml` per language decoded by
   `i18n::load::<Messages>(settings, "locales")?`, and
   `i18n::render::<T, Messages>(ctx, r, template, data, messages)`; templates
@@ -160,17 +160,17 @@ fn post_detail(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError>
 - Mail: `wings::mail::send(ctx, web::mail::Message { to: #[..], subject, text })`,
   through `[mail] backend` (`console`, `files`, `memory`, `smtp`).
 - Pages of a long list: `paginate::query::<Post>(&mut ctx.db()?, select, paginate::number(r), 20)?`
-  (or `paginate::of::<T>(items, number, per_page)?`) answers a `Page<T>`:
+  (or `paginate::of::<T>(items, number, per_page)?`) returns a `Page<T>`:
   `.items`, `.links` (`.number`, `.current`, `.gap`), `.has_next`, `.next`,
   `.has_previous`, `.previous`, `.count`. On PostgreSQL, end the order of a
   column that repeats with the key (`.order_by_desc("published").order_by_desc("id")`),
   so each row is on one page; terndb sorts by one column and keeps equal rows
-  in the order they were added.
+  in insertion order.
 - Times: store instants (`DateTime`); show them with
   `timezone::show(ctx, r, t, "%d %B %Y %H:%M")?` and read form input with
   `timezone::parse(ctx, r, layout, text)?`, both in `[time] zone` or the zone
   the visitor chose through `timezone::app()`.
-- Cache (`[cache] enabled = true`, a terndb folder of its own):
+- Cache (`[cache] enabled = true`, a separate terndb folder):
   `cache::get`, `cache::set(ctx, key, value, ttl_secs: 60)`,
   `cache::get_or_set(ctx, key, || make())`, `cache::get_value::<T>`,
   `cache::set_value::<T>`, and `cache::page(view, ttl_secs: 600)` for a whole
@@ -186,8 +186,8 @@ fn post_detail(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError>
   also takes `check` (the app's checks of a row: errors by column, `""` for
   the row), `actions` (`admin::Action { name, label, run }` over picked
   rows), `owner` (a user-id column the `_own` permissions read), and
-  `row_access` (a rule per row and action). References are picked from the
-  referred table; deletes show what cascades first.
+  `row_access` (a rule per row and action). A reference gets a picker of the
+  referred table's rows; deletes show what cascades first.
 - An app adds commands: `App { commands: #[wings::Command { name, about, run }] }`,
   where `run` takes the settings and the arguments; `wings NAME args` runs one.
 
@@ -196,7 +196,7 @@ fn post_detail(_r: http::Request, ctx: Ctx) -> Result<http::Response, HttpError>
 Go template syntax through `html::template`, escaped by context. A template
 only reads fields: compute every value in the view and pass a struct of
 exactly what the page shows. A page extends a base with a first line
-`{{/* extends "base.html" */}}` and then holds only `define` blocks.
+`{{/* extends "base.html" */}}` and then contains only `define` blocks.
 `.static` is the hashed static prefix. `errors/404.html`, `errors/500.html`,
 and so on render error pages when they exist.
 
@@ -217,8 +217,8 @@ Never edit an applied migration; add the next one (`AddColumn`,
 `CreateIndex`, `Unique`, ...). `wings migrate` applies what has not run.
 A site with no migrations and no `[database]` section has no database: it
 opens nothing, `wings migrate` does nothing, and `ctx.db()` is an error.
-Queries go through `sqlx`: build one with `sqlx::query::select(table)` (`insert`, `update`, `delete`), then run it with `sqlx::all::<T>`, `one`, `optional`, `insert`,
-`exec`, `sqlx::atomic` for a transaction). A struct a row decodes into
+Queries go through `sqlx`: build one with `sqlx::query::select(table)` (`insert`, `update`, `delete`), then run it with `sqlx::all::<T>`, `one`, `optional`, `insert` or `exec`
+(`sqlx::atomic` for a transaction). A struct a row decodes into
 derives `Default` (`#[derive(Default)] struct Post { id: i64, title: String }`);
 a field no column names keeps its default. A primary key is `Type::Id`, an
 `i64` the database assigns, unless a table needs `Type::UuidId`.
@@ -257,8 +257,8 @@ wings::App {
 }
 ```
 
-`run` is `Fn(In, Ctx) -> Result<Out, HttpError>`. Input that does not decode
-into `In` is refused, naming the field.
+`run` is `Fn(In, Ctx) -> Result<Out, HttpError>`. Wings refuses input that does
+not decode into `In`, naming the field.
 
 In production, `[agents] enabled = true` serves the agent routes and app tools
 at `[agents] url` to API keys from `wings agent-key <user> [name]` (and, with
@@ -269,7 +269,7 @@ metadata the site publishes), each within `[agents] calls_per_minute`;
 ## 9. The development tools
 
 The `wings` MCP server (`wings mcp`, registered in the project's
-`.mcp.json`) answers about the project in its folder, rebuilding the program
+`.mcp.json`) inspects the project in its folder, rebuilding the program
 for each call, so it always reads the files on disk. Every tool needs
 `[server] debug = true`.
 
@@ -286,7 +286,7 @@ for each call, so it always reads the files on disk. Every tool needs
 | `wings_execute` | SQL that writes to it |
 | `wings_startapp` | adds an app |
 
-The site's own agent routes and app tools are listed beside them.
+It lists the site's agent routes and app tools beside them.
 
 ## 10. After every change
 

@@ -1,6 +1,6 @@
 ---
 title: "wings::media"
-description: "Reference for wings::media: uploaded files and where they are stored."
+description: "Reference for wings::media: uploaded files and where they live."
 ---
 
 # wings::media
@@ -20,10 +20,10 @@ An uploaded file's details, without its contents.
 | Field | Meaning |
 |---|---|
 | `id: String = ""` |  |
-| `name: String = ""` | The file name it was uploaded with. |
+| `name: String = ""` | The file name it came with. |
 | `content_type: String = ""` |  |
 | `size: i64 = 0` |  |
-| `created: i64 = 0` | When it was uploaded, in Unix milliseconds. |
+| `created: i64 = 0` | Its upload time, in Unix milliseconds. |
 | `user_id: i64 = 0` | Who uploaded it; 0 when nobody was signed in. |
 
 ### `Storage`
@@ -32,7 +32,7 @@ An uploaded file's details, without its contents.
 pub trait Storage
 ```
 
-Where the contents of uploaded files are stored.
+Where the contents of uploaded files live.
 
 | Method | Does |
 |---|---|
@@ -139,7 +139,7 @@ Deletes the file `id` and its contents from the site's storage.
 pub fn serve(ctx: Ctx, r: http::Request, id: String, private: bool = false) -> Result<http::Response, HttpError>
 ```
 
-The response to `r` for the file `id`: the whole file, or the requested range. `private` stops shared caches from storing it, for a file that only some people may see.
+The response to `r` for the file `id`: the whole file, or the range `r` asks for. `private` stops shared caches from storing it, for a file that only some people may see.
 
 ### `app`
 
@@ -157,7 +157,7 @@ The app that accepts and serves files under `prefix`. Staff can upload unless `u
 pub const TABLE: String = "wings_media"
 ```
 
-The table of uploaded files, and the table for their contents when they are stored in the database.
+The table of uploaded files, and the table for their contents when the database stores them.
 
 ### `PARTS`
 
@@ -179,4 +179,4 @@ The route that serves a file, with its id as `id`.
 pub const UPLOAD: String = "media-upload"
 ```
 
-The route that files are posted to.
+The route that takes uploads.

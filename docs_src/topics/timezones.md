@@ -5,7 +5,7 @@ description: Keep times as instants in Gossamer Wings, and show and read them in
 
 # Time Zones
 
-Times are stored as instants: a `DateTime` column stores one in UTC. A zone
+Wings stores times as instants: a `DateTime` column stores one in UTC. A zone
 only comes in when showing a time to a person or reading one they typed.
 
 ```toml
@@ -42,8 +42,8 @@ To store an instant, write it as RFC 3339 in UTC:
 ## A Visitor's Zone
 
 List `timezone::app()` to let visitors choose. A form posts `zone`, an IANA
-name such as `America/Chicago`, and `next` to `/timezone/`. The choice is
-stored in the cookie `[time] cookie`, and an empty `zone` goes back to the
+name such as `America/Chicago`, and `next` to `/timezone/`. The cookie
+`[time] cookie` stores the choice, and an empty `zone` goes back to the
 site's zone.
 
 The admin site shows and reads times in the same zone.

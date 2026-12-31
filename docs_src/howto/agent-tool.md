@@ -5,8 +5,8 @@ description: Let AI agents call a Gossamer Wings site over MCP - a typed tool, t
 
 # Offer a Tool to Agents
 
-A site can offer typed tools that AI agents call over MCP. A tool takes JSON
-input decoded into a struct, and returns a struct as JSON.
+A site can offer typed tools that AI agents call over MCP. A tool takes its
+JSON input as a struct, and returns a struct as JSON.
 
 ## 1. Write the Tool
 
@@ -27,8 +27,8 @@ pub fn search(input: Search, ctx: Ctx) -> Result<Found, HttpError> {
 }
 ```
 
-Input that doesn't decode into `Search` is refused before the function runs,
-with an error naming the field. The tool reads the calling user from
+Wings refuses input that doesn't decode into `Search` before the function
+runs, with an error naming the field. The tool reads the calling user from
 `ctx.user()`.
 
 ## 2. List It in the App
@@ -59,7 +59,7 @@ agent working on the site can call `search-posts` while it builds the site.
 
 ## 4. Turn On the Endpoint
 
-A live site accepts agents only when configured to:
+A live site accepts agents only when you enable them:
 
 ```toml
 [agents]
@@ -73,7 +73,7 @@ carrying an API key:
 ./mysite agent-key ada research-bot
 ```
 
-The key is printed once. The agent sends it as `Authorization: Bearer <key>`,
+The command prints the key once. The agent sends it as `Authorization: Bearer <key>`,
 and calls as that user, up to `[agents] calls_per_minute` (60) a minute. Past
 that it gets a 429. `auth::revoke_api_key` ends a key.
 

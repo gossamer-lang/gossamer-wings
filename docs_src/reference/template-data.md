@@ -1,6 +1,6 @@
 ---
 title: Template data
-description: What each kind of Gossamer Wings page is given to render - the view's data and the values Wings adds.
+description: What each kind of Gossamer Wings page gets to render - the view's data and the values Wings adds.
 ---
 
 # Template Data
@@ -29,7 +29,7 @@ error naming its path.
 
 `i18n::render` and `i18n::render_html` add:
 
-| Value | Holds |
+| Value | Contains |
 |---|---|
 | `.t` | The messages in the visitor's language, by name: `.t.title` |
 | `.locale` | The visitor's language, such as `de` |
@@ -39,18 +39,18 @@ error naming its path.
 
 `errors/<status>.html`:
 
-| Value | Holds |
+| Value | Contains |
 |---|---|
 | `.status` | The status, such as `404` |
 | `.message` | What went wrong; `internal server error` for a 500 outside debug mode |
-| `.path` | The path that was asked for |
+| `.path` | The request's path |
 | `.static` | The static files' prefix |
 
 ## A Markdown Page
 
 The template of `contrib::markdown_page` and `contrib::markdown_folder`:
 
-| Value | Holds |
+| Value | Contains |
 |---|---|
 | `.title` | The page's first heading |
 | `.html` | The page, as HTML |
@@ -61,9 +61,9 @@ The template of `contrib::markdown_page` and `contrib::markdown_folder`:
 `form::View`, from `typed.view()`, passed under the name the view gives it
 (`.form` below):
 
-| Value | Holds |
+| Value | Contains |
 |---|---|
-| `.form.values.NAME` | What was typed in the field `NAME`; empty for a new form |
+| `.form.values.NAME` | What the visitor typed in the field `NAME`; empty for a new form |
 | `.form.errors.NAME` | What is wrong with it; empty when nothing is |
 | `.form.valid` | Whether the form bound and nothing is wrong |
 
@@ -71,7 +71,7 @@ The template of `contrib::markdown_page` and `contrib::markdown_folder`:
 
 `paginate::Page`, passed under the name the view gives it (`.posts` below):
 
-| Value | Holds |
+| Value | Contains |
 |---|---|
 | `.posts.items` | The page's items |
 | `.posts.number`, `.posts.pages` | This page's number, and how many there are |

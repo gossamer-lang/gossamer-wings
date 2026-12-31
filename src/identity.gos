@@ -174,9 +174,9 @@ fn claim_bool(claims: json::Value, name: String) -> bool {
     json::get(claims, name).is_some_and(|v| json::as_bool(v) == Some(true) || json::as_str(v) == Some("true"))
 }
 
-/// The `jwt` backend: bearer tokens `[jwt]` describes, from the issuer's
-/// key set, `[jwt] public_key`, or `[jwt] secret`. The token's scopes (`scope`
-/// or `scp`) are added to the user's permissions as `scope:<name>`.
+/// The `jwt` backend: bearer tokens `[jwt]` describes, from the issuer's key
+/// set, `[jwt] public_key`, or `[jwt] secret`. It adds the token's scopes
+/// (`scope` or `scp`) to the user's permissions as `scope:<name>`.
 pub fn jwt_backend() -> Backend {
     Backend {
         name: "jwt"

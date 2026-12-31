@@ -52,7 +52,7 @@ leaves it out. Then fill `head` in both blog templates, after the `title` line:
 
 ## Hashed URLs
 
-Every page Wings renders gets `.static`, the prefix static files are served
+Every page Wings renders gets `.static`, the prefix Wings serves static files
 under. Look at a page's source and you will see something like:
 
 ```html
@@ -66,7 +66,7 @@ never downloads one it already has.
 
 In a view, `ctx.static_url("blog/blog.css")` returns the same URL.
 
-## Where Files Are Found
+## Where Wings Looks for Files
 
 Wings looks in each app's `static` folder, in the order `src/main.gos` lists
 the apps, then in the folders `[static] dirs` lists, `static` by default. The

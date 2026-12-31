@@ -27,8 +27,8 @@ Per-route options. Each part is off unless set, and a route that sets none has n
 | `max_body_bytes: Option<i64> = None` | The largest request body the route accepts; over it, the response is a 413. |
 | `session: Option<bool> = None` | The route has a session, which its view reads and writes through `Ctx`. |
 | `csrf: Option<bool> = None` | A request with an unsafe method (`POST`, `PUT`, `DELETE`, ...) must send the CSRF token from the site's cookie, in the `[csrf] field` form field or the `[csrf] header` header, and come from the site's origin; otherwise the response is a 403. Templates get the token as `.csrf_token`. |
-| `login: Option<Login> = None` | The route needs a signed-in user (and so a session); other visitors are redirected to `[auth] login_url`. |
-| `bearer: Option<bool> = None` | The route accepts `Authorization: Bearer` tokens, checked by the backends in `[auth] backends`. A request with a token gets no session and no CSRF check, since it carries no cookie the browser adds; a token no backend accepts is a 401. With `login` and no `session`, the route takes tokens only, and a request without one is a 401 too. |
+| `login: Option<Login> = None` | The route needs a signed-in user (and so a session); other visitors go to `[auth] login_url`. |
+| `bearer: Option<bool> = None` | The route accepts `Authorization: Bearer` tokens, which the backends in `[auth] backends` check. A request with a token gets no session and no CSRF check, since it carries no cookie the browser adds; a token no backend accepts is a 401. With `login` and no `session`, the route takes tokens only, and a request without one is a 401 too. |
 
 ### `Login`
 
@@ -49,7 +49,7 @@ What a route requires of the user.
 pub struct RoutePlan
 ```
 
-What a route's policy does on each request, computed once when the routes are built.
+What a route's policy does on each request, computed once, when the site builds the routes.
 
 | Field | Meaning |
 |---|---|

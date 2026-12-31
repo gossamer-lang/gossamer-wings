@@ -5,8 +5,8 @@ description: Add a command to the wings tool from a Gossamer Wings app, with arg
 
 # Add a Command
 
-An app adds commands to `wings`, for work done outside a request: a report,
-an import, a cleanup run from cron.
+An app adds commands to `wings`, for work outside a request: a report,
+an import, a cleanup that cron runs.
 
 ## 1. Write the Function
 
@@ -69,8 +69,8 @@ wings blog-stats --post 1
 post 1: 3 comments
 ```
 
-`wings help` lists it with its `about`. An error the command returns is
-printed after `wings blog-stats:`, and `wings` exits with status 1.
+`wings help` lists it with its `about`. `wings` prints an error the
+command returns after `wings blog-stats:`, and exits with status 1.
 
 On a server, the built program runs it the same way:
 `./mysite blog-stats`.

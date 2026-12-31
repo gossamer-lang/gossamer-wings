@@ -27,16 +27,16 @@ pub fn urls() -> Vec<urls::Route> {
 
 A pattern is a path without its leading `/`. Its segments are:
 
-- **literal** text, matched as written: `blog`, `feed.json`;
+- **literal** text, which matches as written: `blog`, `feed.json`;
 - a **capture** `{name}`, which matches one segment and passes it to the view;
 - a **rest capture** `{name...}`, which matches the rest of the path, slashes
   included. It must come last.
 
 A capture never matches nothing: `files/{rest...}` matches `/files/a` and
 `/files/a/b`, but not `/files` or `/files/`, and `tags/{tag}` does not match
-`/tags/`. Give the bare path a route of its own, `files/`, when it has a page.
+`/tags/`. Give the bare path a separate route, `files/`, when it has a page.
 
-A path's percent-encoding is decoded: `/tags/hello%20world` gives the view
+Wings decodes a path's percent-encoding: `/tags/hello%20world` gives the view
 `hello world` for `tags/{tag}`, and `/caf%C3%A9` matches the literal `café`.
 `reverse` encodes a value again, so a capture's value gives its path back.
 
@@ -61,8 +61,8 @@ route each.
 
 ## Matching
 
-Routes match in the order they are listed, across apps in the order the
-program lists the apps. The first route whose pattern and method fit wins, so
+Routes match in the order their app lists them, and apps in the order the
+program lists them. The first route whose pattern and method fit wins, so
 list `blog/feed.json` before `blog/{id}/`, or the capture takes it.
 
 A path that no pattern matches is a 404. A path that a pattern matches under
@@ -122,14 +122,14 @@ Wings fills each field by name from, in order:
 2. the query string,
 3. the body: a JSON object, or a form's fields.
 
-The first source that has a field gives its value. Text is parsed as the
-field's type: a number, a bool, or text. A field with a default, or an
-`Option`, may be left out; any other field is required.
+The first source that has a field gives its value. Wings parses text as the
+field's type: a number, a bool, or text. A request may leave out a field with
+a default, or an `Option`; any other field is required.
 
 A request that doesn't match, such as one missing a required field, with a
 number that doesn't parse, or with a body that isn't an object, gets a 400
-naming the field, and the view never runs. The input's shape is worked out
-once, when routes are built, so decoding does no reflection per request.
+naming the field, and the view never runs. Wings works out the input's shape
+once, when it builds the routes, so decoding does no reflection per request.
 
 Typed input also describes the route in the site's
 [OpenAPI document](openapi.md).

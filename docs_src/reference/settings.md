@@ -8,8 +8,8 @@ description: Every Gossamer Wings setting - its key, default, environment variab
 A site reads `settings.toml` in its folder. Every key has a default, so the file
 lists only what it changes. A missing file is every default.
 
-Any key can be set from the environment as `GOSWINGS_<SECTION>_<KEY>`, which
-wins over the file. A list is written with commas: `GOSWINGS_STATIC_DIRS="static, shared"`;
+An environment variable named `GOSWINGS_<SECTION>_<KEY>` sets any key, and
+wins over the file. Write a list with commas: `GOSWINGS_STATIC_DIRS="static, shared"`;
 a `true` or `false` key takes `true`, `1` or `yes`, and `false`, `0` or `no`.
 
 A value of the wrong type, an unknown middleware, a `[sessions] store` or
@@ -30,15 +30,15 @@ An app reads a section of the file with `settings::section::<T>(settings, "name"
 | `base_url` | `""` | `GOSWINGS_SERVER_BASE_URL` | The site's public address, for links read away from it: mail, feeds, sitemaps. Empty takes it from each request |
 | `debug` | `false` | `GOSWINGS_SERVER_DEBUG` | Development mode: templates reload, errors show what failed, and the development tools work |
 | `gzip_level` | `6` | `GOSWINGS_SERVER_GZIP_LEVEL` | How hard `compress_gzip` compresses: 1 (least CPU) to 9 (smallest body) |
-| `max_body_bytes` | `10485760` | `GOSWINGS_SERVER_MAX_BODY_BYTES` | The largest request body accepted |
+| `max_body_bytes` | `10485760` | `GOSWINGS_SERVER_MAX_BODY_BYTES` | The largest request body the site accepts |
 | `middleware` | `[]` | `GOSWINGS_SERVER_MIDDLEWARE` | `std::http` middleware around every request, outermost first |
-| `trusted_proxies` | `[]` | `GOSWINGS_SERVER_TRUSTED_PROXIES` | Proxies whose forwarded headers are believed: addresses or ranges |
+| `trusted_proxies` | `[]` | `GOSWINGS_SERVER_TRUSTED_PROXIES` | Proxies whose forwarded headers the site trusts: addresses or ranges |
 
 ## `[tls]`
 
 | Key | Default | Variable | Meaning |
 |---|---|---|---|
-| `addr` | `""` | `GOSWINGS_TLS_ADDR` | Where HTTPS is served; off when empty |
+| `addr` | `""` | `GOSWINGS_TLS_ADDR` | Where the site serves HTTPS; off when empty |
 | `cert` | `""` | `GOSWINGS_TLS_CERT` | The certificate chain, a PEM file |
 | `key` | `""` | `GOSWINGS_TLS_KEY` | The certificate's private key, a PEM file |
 
@@ -54,7 +54,7 @@ An app reads a section of the file with `settings::section::<T>(settings, "name"
 
 | Key | Default | Variable | Meaning |
 |---|---|---|---|
-| `key` | `""` | `GOSWINGS_SECRET_KEY` | The key cookies, tokens and mailed links are signed with |
+| `key` | `""` | `GOSWINGS_SECRET_KEY` | The key that signs cookies, tokens and mailed links |
 
 ## `[templates]`
 
@@ -85,7 +85,7 @@ An app reads a section of the file with `settings::section::<T>(settings, "name"
 | `cookie` | `"wings_csrf"` | `GOSWINGS_CSRF_COOKIE` | The cookie that carries the CSRF token |
 | `field` | `"csrf_token"` | `GOSWINGS_CSRF_FIELD` | The form field a form posts the token back in |
 | `header` | `"X-CSRF-Token"` | `GOSWINGS_CSRF_HEADER` | The header a script sends the token in |
-| `trusted_origins` | `[]` | `GOSWINGS_CSRF_TRUSTED_ORIGINS` | Origins accepted besides the site's host |
+| `trusted_origins` | `[]` | `GOSWINGS_CSRF_TRUSTED_ORIGINS` | Origins the CSRF check accepts besides the site's host |
 
 ## `[auth]`
 
@@ -93,9 +93,9 @@ An app reads a section of the file with `settings::section::<T>(settings, "name"
 |---|---|---|---|
 | `login_url` | `"/accounts/login/"` | `GOSWINGS_AUTH_LOGIN_URL` | Where a route that requires a user sends a visitor who is not signed in |
 | `password_min_len` | `10` | `GOSWINGS_AUTH_PASSWORD_MIN_LEN` | The fewest characters a password may have |
-| `redirect_url` | `"/"` | `GOSWINGS_AUTH_REDIRECT_URL` | Where signing in leads when no `next` is given |
+| `redirect_url` | `"/"` | `GOSWINGS_AUTH_REDIRECT_URL` | Where signing in leads when the form has no `next` |
 | `reset_ttl_secs` | `3600` | `GOSWINGS_AUTH_RESET_TTL_SECS` | How long a password reset link works, in seconds |
-| `backends` | `["password", "api_key"]` | `GOSWINGS_AUTH_BACKENDS` | The backends that recognise users, in the order tried: `password`, `api_key`, `jwt`, and any an app offers |
+| `backends` | `["password", "api_key"]` | `GOSWINGS_AUTH_BACKENDS` | The backends that recognise users, in the order the site tries them: `password`, `api_key`, `jwt`, and any an app offers |
 | `totp_issuer` | `""` | `GOSWINGS_AUTH_TOTP_ISSUER` | The site's name in authenticator apps; the site's host when empty |
 
 ## `[jwt]`
@@ -107,14 +107,14 @@ lists HMAC algorithms exactly when `secret` is set.
 
 | Key | Default | Variable | Meaning |
 |---|---|---|---|
-| `algorithms` | `["RS256", "RS384", "RS512", "ES256", "EdDSA"]` | `GOSWINGS_JWT_ALGORITHMS` | The signing algorithms accepted; `HS256`, `HS384` or `HS512` with `secret` |
+| `algorithms` | `["RS256", "RS384", "RS512", "ES256", "EdDSA"]` | `GOSWINGS_JWT_ALGORITHMS` | The signing algorithms a token may use; `HS256`, `HS384` or `HS512` with `secret` |
 | `audiences` | `[]` | `GOSWINGS_JWT_AUDIENCES` | A token's `aud` must contain one of these |
 | `create_users` | `false` | `GOSWINGS_JWT_CREATE_USERS` | Make a user for a subject the site has not seen |
 | `issuer` | `""` | `GOSWINGS_JWT_ISSUER` | The `iss` every token must carry |
-| `jwks_url` | `""` | `GOSWINGS_JWT_JWKS_URL` | Where the issuer publishes its keys; read from its OpenID configuration when empty |
-| `leeway_secs` | `60` | `GOSWINGS_JWT_LEEWAY_SECS` | Clock difference allowed on `exp` and `nbf`, in seconds |
+| `jwks_url` | `""` | `GOSWINGS_JWT_JWKS_URL` | Where the issuer publishes its keys; when empty, the site reads the address from the issuer's OpenID configuration |
+| `leeway_secs` | `60` | `GOSWINGS_JWT_LEEWAY_SECS` | The clock difference the site allows on `exp` and `nbf`, in seconds |
 | `link_by_email` | `false` | `GOSWINGS_JWT_LINK_BY_EMAIL` | Link a new subject to the user with the token's email, when `email_verified` is true |
-| `public_key` | `""` | `GOSWINGS_JWT_PUBLIC_KEY` | A PEM file with the one public key tokens are signed with, instead of a key set |
+| `public_key` | `""` | `GOSWINGS_JWT_PUBLIC_KEY` | A PEM file with the one public key that signs tokens, instead of a key set |
 | `secret` | `""` | `GOSWINGS_JWT_SECRET` | A shared secret of at least 32 bytes for HS256, HS384 and HS512 tokens |
 
 ## `[oidc.<name>]`
@@ -137,10 +137,10 @@ environment variable reaches into a table the file has:
 | `label` | `""` | `GOSWINGS_OIDC_<NAME>_LABEL` | The sign-in button's text; the preset's or the table's name when empty |
 | `link_by_email` | `false` | `GOSWINGS_OIDC_<NAME>_LINK_BY_EMAIL` | Link a first sign-in to the account with the same email, when the provider verified it |
 | `preset` | `""` | `GOSWINGS_OIDC_<NAME>_PRESET` | `google`, `github` or `gitlab`; the table's name when that is one |
-| `scopes` | `[]` | `GOSWINGS_OIDC_<NAME>_SCOPES` | The scopes asked for; the preset's, or `openid email profile` |
+| `scopes` | `[]` | `GOSWINGS_OIDC_<NAME>_SCOPES` | The scopes the site asks for; the preset's, or `openid email profile` |
 | `subject_field` | `""` | `GOSWINGS_OIDC_<NAME>_SUBJECT_FIELD` | The userinfo field with the user's id (`sub`; GitHub: `id`) |
 | `token_auth` | `""` | `GOSWINGS_OIDC_<NAME>_TOKEN_AUTH` | `client_secret_basic` or `client_secret_post`; the preset's or the discovered choice when empty |
-| `token_endpoint` | `""` | `GOSWINGS_OIDC_<NAME>_TOKEN_ENDPOINT` | Where codes are exchanged; discovered from `issuer` when empty |
+| `token_endpoint` | `""` | `GOSWINGS_OIDC_<NAME>_TOKEN_ENDPOINT` | Where the site exchanges codes; discovered from `issuer` when empty |
 | `userinfo_endpoint` | `""` | `GOSWINGS_OIDC_<NAME>_USERINFO_ENDPOINT` | Where a plain OAuth 2.0 provider gives the user's details |
 | `username_field` | `""` | `GOSWINGS_OIDC_<NAME>_USERNAME_FIELD` | The userinfo field with the username (`preferred_username`; GitHub: `login`) |
 
@@ -170,7 +170,7 @@ environment variable reaches into a table the file has:
 | Key | Default | Variable | Meaning |
 |---|---|---|---|
 | `cookie` | `"wings_locale"` | `GOSWINGS_I18N_COOKIE` | The cookie that stores a visitor's choice of language |
-| `default` | `"en"` | `GOSWINGS_I18N_DEFAULT` | The language used when a visitor reads none of the site's languages |
+| `default` | `"en"` | `GOSWINGS_I18N_DEFAULT` | The language for a visitor who reads none of the site's languages |
 | `locales` | `["en"]` | `GOSWINGS_I18N_LOCALES` | Every language the site is in, `default` among them |
 
 ## `[media]`
@@ -178,10 +178,10 @@ environment variable reaches into a table the file has:
 | Key | Default | Variable | Meaning |
 |---|---|---|---|
 | `dir` | `"media"` | `GOSWINGS_MEDIA_DIR` | The folder where the `folder` store saves files |
-| `max_audio_bytes` | `52428800` | `GOSWINGS_MEDIA_MAX_AUDIO_BYTES` | The largest audio file accepted |
-| `max_document_bytes` | `20971520` | `GOSWINGS_MEDIA_MAX_DOCUMENT_BYTES` | The largest PDF accepted |
-| `max_image_bytes` | `5242880` | `GOSWINGS_MEDIA_MAX_IMAGE_BYTES` | The largest image accepted |
-| `max_video_bytes` | `52428800` | `GOSWINGS_MEDIA_MAX_VIDEO_BYTES` | The largest video accepted |
+| `max_audio_bytes` | `52428800` | `GOSWINGS_MEDIA_MAX_AUDIO_BYTES` | The largest audio file the site accepts |
+| `max_document_bytes` | `20971520` | `GOSWINGS_MEDIA_MAX_DOCUMENT_BYTES` | The largest PDF the site accepts |
+| `max_image_bytes` | `5242880` | `GOSWINGS_MEDIA_MAX_IMAGE_BYTES` | The largest image the site accepts |
+| `max_video_bytes` | `52428800` | `GOSWINGS_MEDIA_MAX_VIDEO_BYTES` | The largest video the site accepts |
 | `store` | `"folder"` | `GOSWINGS_MEDIA_STORE` | `folder` or `database` |
 
 ## `[time]`
@@ -189,7 +189,7 @@ environment variable reaches into a table the file has:
 | Key | Default | Variable | Meaning |
 |---|---|---|---|
 | `cookie` | `"wings_timezone"` | `GOSWINGS_TIME_COOKIE` | The cookie that stores a visitor's choice of time zone |
-| `zone` | `"UTC"` | `GOSWINGS_TIME_ZONE` | The zone times are shown in: an IANA name, or `UTC` |
+| `zone` | `"UTC"` | `GOSWINGS_TIME_ZONE` | The zone the site shows times in: an IANA name, or `UTC` |
 
 ## `[cache]`
 

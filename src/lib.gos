@@ -1,14 +1,14 @@
 // Gossamer Wings: a full-stack web framework over std::http, sqlx, and
 // html::template.
 //
-// A project passes its apps to `wings::main`:
+// A project's `main` lists its apps and calls `wings::main` with them:
 //
 //     fn main() { wings::main(#[blog::app(), shop::app()]) }
 //
-// which reads `settings.toml` and runs the command the program was started
-// with: `run` (the default) serves the site, `migrate` applies the apps'
-// migrations, `routes` lists the routes, and `check` loads everything and
-// reports any problems.
+// `wings::main` reads `settings.toml` and runs the command on the program's
+// command line: `run` (the default) serves the site, `migrate` applies the
+// apps' migrations, `routes` lists the routes, and `check` loads everything
+// and reports any problems.
 
 use {
     std::{env, errors, fs, http, http::middleware, http::websocket, io, process, term, time, tls}
@@ -27,9 +27,8 @@ use {
 /// The version of Wings.
 pub const VERSION: String = "0.2.3"
 
-/// The Wings skill card (`src/SKILL.md`), embedded when Wings is built and
-/// served by `wings mcp` as `wings://skill-card`. A missing card fails the
-/// build.
+/// The Wings skill card (`src/SKILL.md`), which the Wings build embeds and
+/// `wings mcp` serves as `wings://skill-card`. A missing card fails the build.
 pub const SKILL_CARD: String = comptime { fs::read_to_string("SKILL.md").unwrap() }
 
 /// One app of a project: its routes, the migrations for its tables, and the
@@ -38,17 +37,17 @@ pub struct App {
     pub name: String
     pub urls: Vec<Route> = #[]
     pub migrations: Vec<Migration> = #[]
-    /// A folder of templates, searched before the project's.
+    /// A folder of templates, which the site searches before the project's.
     pub templates: String = ""
-    /// A folder of static files, searched before the project's.
+    /// A folder of static files, which the site searches before the project's.
     pub statics: String = ""
     /// Other folders the app reads at run time, such as its messages or
     /// Markdown pages, which `wings build` packages with the site.
     pub folders: Vec<String> = #[]
     /// Tools the app offers agents, in addition to its `agent` routes.
     pub tools: Vec<agents::Tool> = #[]
-    /// Templates the app includes, as `(name, text)`, used unless the project
-    /// has a template of the same name.
+    /// Templates the app includes, as `(name, text)`, which the site uses
+    /// unless the project has a template of the same name.
     pub default_templates: Vec<(String, String)> = #[]
     /// Commands the app adds to `wings`: `wings <name> [args]` runs one.
     pub commands: Vec<Command> = #[]
@@ -189,7 +188,8 @@ pub fn backends_of(settings: Settings, apps: Vec<App>) -> Result<Vec<auth::Backe
 
 /// The keys derived from `[secret] key`, one per use. A site that signs
 /// nothing needs no key; otherwise it needs `[secret] key`, except in debug
-/// mode, where a key generated at startup is used until the process ends.
+/// mode, where the site generates a key at startup and uses it until the
+/// process ends.
 pub fn keys(settings: Settings, needed: bool) -> Result<Keys, errors::Error> {
     let mut secret = settings.secret.key.bytes()
     if secret.is_empty() {
@@ -202,7 +202,7 @@ pub fn keys(settings: Settings, needed: bool) -> Result<Keys, errors::Error> {
     Ok(Keys { session: derive("session"), csrf: derive("csrf"), tokens: derive("tokens"), totp: derive("totp") })
 }
 
-/// The folders static files are served from: each app's, then the
+/// The folders the site serves static files from: each app's, then the
 /// project's.
 pub fn static_dirs(settings: Settings, apps: Vec<App>) -> Vec<String> {
     let mut dirs = apps.filter(|a| a.statics != "").map(|a| a.statics)
@@ -398,15 +398,15 @@ impl Upgraded {
 }
 
 /// The response from the route that matches `r`, or the error page. A
-/// WebSocket upgrade goes to the `socket` routes, and its connection is passed
-/// to the route's handler.
+/// WebSocket upgrade goes to the `socket` routes, and the route's handler gets
+/// its connection.
 pub fn dispatch(site: Site, r: http::Request) -> http::Response {
     handler(site).serve(r)
 }
 
-/// Reads `settings.toml` and runs the command the program was started with,
+/// Reads `settings.toml` and runs the command on the program's command line,
 /// for `apps`. On failure it prints the error and exits with status 1. While
-/// the site serves, `observers` are notified of every request's events (see
+/// the site serves, it notifies `observers` of every request's events (see
 /// `events`).
 pub fn main(apps: Vec<App>, observers: Vec<events::Observer> = #[]) {
     let args = env::args()
@@ -525,8 +525,8 @@ pub fn agent_key(settings: Settings, apps: Vec<App>, username: String, name: Str
     Ok(())
 }
 
-/// Serves the site at `[server] addr` until the process is stopped,
-/// notifying `observers` of each request's events.
+/// Serves the site at `[server] addr` until the process stops, notifying
+/// `observers` of each request's events.
 pub fn serve(settings: Settings, apps: Vec<App>, observers: Vec<events::Observer> = #[]) -> Result<(), errors::Error> {
     let mut s = site(settings, apps)?
     // A live site starts whether or not its database answers yet, so only a
@@ -548,8 +548,8 @@ pub fn serve(settings: Settings, apps: Vec<App>, observers: Vec<events::Observer
 }
 
 /// The server `serve` runs a site on, configured from `[server]`, without a
-/// listener yet. A debug site can be reloaded while the process runs, so its
-/// server releases the site when it stops.
+/// listener yet. A debug site can reload while the process runs, so its server
+/// releases the site when it stops.
 pub fn server(settings: Settings) -> http::Server {
     http::Server::new().max_body_bytes(settings.server.max_body_bytes).reloadable(settings.server.debug)
 }
@@ -560,8 +560,8 @@ pub struct TlsListener {
     pub config: tls::ServerConfig
 }
 
-/// The HTTPS listener from `[tls]`. Its certificate and key are read now, so
-/// a missing or invalid file stops the site before it serves. `None` if `[tls]
+/// The HTTPS listener from `[tls]`. It reads its certificate and key now, so a
+/// missing or invalid file stops the site before it serves. `None` if `[tls]
 /// addr` is unset.
 pub fn tls_listener(settings: Settings) -> Result<Option<TlsListener>, errors::Error> {
     let t = settings.tls
@@ -576,7 +576,7 @@ pub fn tls_listener(settings: Settings) -> Result<Option<TlsListener>, errors::E
 
 /// Serves `handler` on `server`'s listeners, wrapped in the middleware listed
 /// in `names`, first outermost (see `settings::MIDDLEWARE`). With none listed,
-/// the handler is served unwrapped.
+/// it serves the handler unwrapped.
 pub fn serve_handler(server: http::Server, handler: Handler, names: Vec<String>) -> Result<(), errors::Error> {
     // In debug mode, a view's panic shows the debug page; a live site keeps
     // the server's plain 500.
@@ -616,7 +616,7 @@ fn wrap<H: http::Handler>(inner: H, name: String, gzip_level: i64) -> Result<mid
 }
 
 /// What `wings migrate` reports for a site whose apps have no migrations:
-/// which apps it checked and where tables are declared.
+/// which apps it checked and where an app declares tables.
 pub fn nothing_to_migrate(apps: Vec<App>) -> String {
     if apps.is_empty() {
         return "wings: nothing to migrate: the site has no apps, so no data model is declared"

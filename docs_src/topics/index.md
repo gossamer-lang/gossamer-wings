@@ -16,7 +16,7 @@ choices it makes. The [reference](../reference/index.md) lists every name.
   policies.
 - [Views](views.md): the request context, responses and errors.
 - [Templates](templates.md): the template language, inheritance and what a
-  page is given.
+  page gets.
 
 ## Data
 

@@ -23,11 +23,11 @@ By default staff can upload and anyone can see a file. An upload returns
 {"id": "9f2c41d07a6e4b1c8d35e0a7f6b29c14", "url": "/media/9f2c41d07a6e4b1c8d35e0a7f6b29c14", "name": "cat.gif", "content_type": "image/gif", "size": 2048}
 ```
 
-## What Is Accepted
+## What It Accepts
 
-A file's type is detected from its bytes, never from its name or the type the
-upload claims. Images, audio, video and PDF files are accepted; anything else
-gets a 415. Each kind has a size limit, past which the response is a 413:
+Wings detects a file's type from its bytes, never from its name or the type
+the upload claims. It accepts images, audio, video and PDF files; anything
+else gets a 415. Each kind has a size limit, past which the response is a 413:
 
 | Key | Default |
 |---|---|
@@ -37,8 +37,8 @@ gets a 415. Each kind has a size limit, past which the response is a 413:
 | `[media] max_document_bytes` | 20 MiB |
 
 `[server] max_body_bytes` (10 MiB) limits every request, so raise it for
-larger files. An empty file is a 400. A file's name is kept as uploaded, with
-any folder part removed.
+larger files. An empty file is a 400. A file keeps the name it came with,
+minus any folder part.
 
 ## Who May Upload and See
 
@@ -47,9 +47,9 @@ any folder part removed.
 media::app(upload: Some(login_required()), view: Some(login_required()))
 ```
 
-`upload` and `view` are route policies. A file whose `view` needs a user is
-served with `Cache-Control: private, no-cache`, so shared caches never store
-it. Any other file is cached for a year, since a file's id (32 random hex
+`upload` and `view` are route policies. Wings serves a file whose `view` needs
+a user with `Cache-Control: private, no-cache`, so shared caches never store
+it. Browsers cache any other file for a year, since a file's id (32 random hex
 digits) always refers to the same bytes.
 
 ## In Your Views
@@ -68,7 +68,7 @@ milliseconds) and `user_id` (0 when nobody was signed in).
 `media::serve` supports range requests, so a browser can seek in a video and a
 download can resume.
 
-## Where Files Are Stored
+## Where Wings Stores Files
 
 | `[media] store` | Stores files |
 |---|---|
@@ -92,7 +92,7 @@ impl media::Storage for Bucket {
 let item = media::save_in(ctx, Bucket { name: "uploads" }, name, data)?
 ```
 
-The file's details are stored in the `wings_media` table either way.
+Either way, the `wings_media` table stores the file's details.
 
 ## The Admin
 

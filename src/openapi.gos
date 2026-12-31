@@ -22,14 +22,14 @@ pub const DOCUMENT: String = "openapi"
 /// The route that serves the page displaying it.
 pub const PAGE: String = "openapi-docs"
 
-/// What the document covers and where it is served.
+/// What the document covers and where the site serves it.
 #[derive(Debug, PartialEq)]
 pub struct Info {
     pub title: String = "API"
     pub version: String = "0.1.0"
     pub description: String = ""
-    /// Only routes whose paths start with one of these are listed (`/api/`);
-    /// every route if empty.
+    /// The document lists only routes whose paths start with one of these
+    /// (`/api/`); every route if empty.
     pub paths: Vec<String> = #[]
 }
 
@@ -93,7 +93,7 @@ pub struct Operation {
     /// The schema of the body; null for none.
     pub body: json::Value
     pub body_required: bool
-    /// Whether a signed-in user is needed, and which permission, if any.
+    /// Whether the route needs a signed-in user, and which permission, if any.
     pub login: bool
     pub permission: String
 }

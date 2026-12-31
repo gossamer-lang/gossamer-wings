@@ -48,14 +48,14 @@ struct PostId {
 
 The `id` field takes the `{id}` capture. A request for `/blog/abc/` gets a
 400 that names the field, and the view never runs. Fields can also come from
-the query string or a form or JSON body, and a field with a default can be
-left out. [URLs and routing](../topics/urls.md#typed-input)
+the query string or a form or JSON body, and a request may leave out a field
+with a default. [URLs and routing](../topics/urls.md#typed-input)
 has the details.
 
 ## Rows as Structs
 
 A row decodes into a struct that derives `Default`. Each field reads the
-column with the same name, and columns without a field are ignored. A column
+column with the same name, and decoding skips columns without a field. A column
 that may be NULL is an `Option`:
 
 ```gossamer
@@ -88,8 +88,8 @@ fn shown(ctx: Ctx, r: http::Request, stored: String) -> Result<String, errors::E
 ```
 
 `published()` returns a query for posts whose publication time has passed.
-A draft's `published` is NULL, which never compares true, so drafts are left
-out. Each view can narrow the query further. `timezone::show` writes a time
+A draft's `published` is NULL, which never compares true, so the query leaves
+drafts out. Each view can narrow the query further. `timezone::show` writes a time
 in the site's zone (`[time] zone`) or in a zone the visitor chose.
 
 ## The Index
@@ -189,8 +189,8 @@ keeps them separate from another app's `index.html`.
 ```
 
 `{{range}}` loops over a list, and inside it `.` is the current item. `{{if}}`
-takes the first branch when the value is not empty. Everything a template
-writes is escaped for where it appears, so a title with `<` in it shows as
+takes the first branch when the value is not empty. A template escapes
+everything it writes for where it appears, so a title with `<` in it shows as
 text.
 
 `src/blog/templates/blog/post.html`:
@@ -207,13 +207,13 @@ text.
 {{end}}
 ```
 
-Run the site and open <http://127.0.0.1:8000/blog/>. The posts you published
-in the admin are listed, newest first, and the draft is not. Open a draft's
+Run the site and open <http://127.0.0.1:8000/blog/>. The page lists the posts
+you published in the admin, newest first, and leaves out the draft. Open a draft's
 address by its id, and you get a 404.
 
 ## Error Pages
 
-In development mode a 404 shows the routes the path was tried against. With
+In development mode a 404 shows the routes Wings tried the path against. With
 `debug = false`, Wings renders `templates/errors/404.html`, which `wings new`
 wrote. Other error pages, such as `errors/500.html` and `errors/403.html`,
 work the same way.

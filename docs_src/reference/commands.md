@@ -29,7 +29,7 @@ language (`fn`, `type`) or a module a site already has (`main`, `wings`,
 ### `wings run`
 
 Builds the project and serves the site at `[server] addr` (and `[tls] addr`)
-until stopped.
+until you stop it.
 
 ### `wings migrate`
 
@@ -74,9 +74,9 @@ turns on the feature `[database] driver` names, and those `--features` lists
 Serves the development tools to a coding agent over stdio, for the project in
 the current folder ([Agents](../agents.md)).
 
-While the project does not build, the tools are still listed, and calling one
-answers the compile error. In a project that does not depend on
-`gossamer-wings`, only `wings_startapp` is listed, and it refuses.
+While the project does not build, `wings mcp` still lists the tools, and
+calling one returns the compile error. In a project that does not depend on
+`gossamer-wings`, it lists only `wings_startapp`, which refuses to run.
 
 ### `wings version`, `wings help`
 
@@ -92,7 +92,7 @@ Runs a command one of the project's apps adds ([Add a command](../howto/commands
 The program a project builds (`./mysite` in a built folder, or `gos run .`)
 accepts `run`, `migrate`, `routes`, `check`, `createsuperuser`, `clearcache`,
 `agent-key` and its apps' commands, as `wings` does. With no command it runs
-the site. An error is printed, prefixed with the command, and the program exits
+the site. The program prints an error, prefixed with the command, and exits
 with status 1.
 
 ## Environment

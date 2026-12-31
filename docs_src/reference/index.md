@@ -13,7 +13,7 @@ Every command, setting, template value, module, function and type. The
 - [Commands](commands.md): `wings` and the project's program.
 - [Settings](settings.md): every key of `settings.toml`, its default, and the
   variable that overrides it.
-- [Template data](template-data.md): what each kind of page is given.
+- [Template data](template-data.md): what each kind of page gets.
 - [Query builder and migrations](sqlx.md): sqlx's types, steps and queries.
 
 ## Modules

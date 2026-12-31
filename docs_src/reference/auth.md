@@ -34,13 +34,13 @@ A row of `auth_users`.
 pub struct Backend
 ```
 
-A way of recognising users. An app lists the backends it offers in `App.backends`, and `[auth] backends` turns them on, in the order they are tried. A backend fills either hook, or both.
+A way of recognising users. An app lists the backends it offers in `App.backends`, and `[auth] backends` turns them on, in the order the site tries them. A backend fills either hook, or both.
 
 | Field | Meaning |
 |---|---|
 | `name: String` | The name `[auth] backends` uses. |
-| `sign_in: Option<Fn(Frozen<Site>, String, String) -> Result<Option<Account>, errors::Error>> = None` | The account a name and password from the sign-in form belong to; `None` if this backend does not know them, so the next is tried. |
-| `bearer: Option<Fn(Frozen<Site>, String) -> Result<Option<Bearer>, errors::Error>> = None` | Who an `Authorization: Bearer` token belongs to; `None` if this backend does not know the token, so the next is tried. |
+| `sign_in: Option<Fn(Frozen<Site>, String, String) -> Result<Option<Account>, errors::Error>> = None` | The account a name and password from the sign-in form belong to; `None` if this backend does not know them, so the next one tries. |
+| `bearer: Option<Fn(Frozen<Site>, String) -> Result<Option<Bearer>, errors::Error>> = None` | Who an `Authorization: Bearer` token belongs to; `None` if this backend does not know the token, so the next one tries. |
 
 ### `Bearer`
 
@@ -261,7 +261,7 @@ Signs `account` in after its first factor (a password, or another site) and redi
 pub fn create_api_key(conn: &mut db::Db, user_id: i64, name: String) -> Result<String, errors::Error>
 ```
 
-Issues an API key named `name` to user `user_id`, which agents use to call the site (`Authorization: Bearer <key>`). The key is returned only once; the table stores only its digest.
+Issues an API key named `name` to user `user_id`, which agents use to call the site (`Authorization: Bearer <key>`). It returns the key only once; the table stores only its digest.
 
 ### `revoke_api_key`
 
@@ -277,7 +277,7 @@ Revokes the API key `key`, and returns whether it existed.
 pub fn user_for_key(site: Frozen<Site>, key: String) -> Result<Option<(i64, User)>, errors::Error>
 ```
 
-The key's id and user, if `key` was issued by the site to an active user.
+The key's id and user, if the site issued `key` to an active user.
 
 ### `token_digest`
 
@@ -311,7 +311,7 @@ How long an emailed sign-in code, or a sign-in waiting for an app code, stays va
 pub const CODE_ATTEMPTS: i64 = 3
 ```
 
-How many wrong codes are allowed before a sign-in challenge ends.
+How many wrong codes a sign-in challenge allows before it ends.
 
 ### `WINDOW_MS`
 

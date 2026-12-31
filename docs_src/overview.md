@@ -12,7 +12,7 @@ This page shows the main parts of a site in a few lines each. The
 
 ## Declare Your Tables
 
-Tables are declared in migrations. The same migration runs on terndb (the
+Migrations declare the tables. The same migration runs on terndb (the
 embedded database) and on PostgreSQL:
 
 ```gossamer
@@ -34,8 +34,8 @@ Migration {
 
 ## Query It
 
-Rows decode into structs, matching fields to columns by name. Queries are
-built from values, so user input never ends up pasted into SQL:
+Rows decode into structs, matching fields to columns by name. The query
+builder binds every value as an argument, so user input never becomes SQL:
 
 ```gossamer
 #[derive(Default)]
@@ -53,8 +53,8 @@ let id = sqlx::insert(&mut db, query::insert("blog_posts").set("title", "Hello")
 
 ## Map URLs to Views
 
-Each app lists its routes. A route has a pattern, a view, and a name used to
-build its URL:
+Each app lists its routes. A route has a pattern, a view, and a name the site
+builds its URL from:
 
 ```gossamer
 pub fn urls() -> Vec<urls::Route> {
@@ -67,7 +67,7 @@ pub fn urls() -> Vec<urls::Route> {
 
 `get_with::<PostId>` fills a `PostId` struct from the request before the view
 runs. If `{id}` is not a number, the request gets a 400 that names the field,
-and the view is never called.
+and the view never runs.
 
 ## Write Views
 

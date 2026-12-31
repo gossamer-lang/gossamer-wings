@@ -5,7 +5,7 @@ description: "Reference for wings::sessions: session stores and their table."
 
 # wings::sessions
 
-Where sessions are stored ([Sessions](../topics/sessions.md)).
+Where sessions live ([Sessions](../topics/sessions.md)).
 
 ## Types
 
@@ -39,7 +39,7 @@ The app whose migration creates the database store's table.
 pub fn cookie_secure(settings: Settings) -> bool
 ```
 
-Whether cookies are sent over HTTPS only: `[sessions] secure`, except in debug mode, where the development server uses HTTP.
+Whether cookies go over HTTPS only: `[sessions] secure`, except in debug mode, where the development server uses HTTP.
 
 ### `store`
 

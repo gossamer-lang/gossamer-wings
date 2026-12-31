@@ -7,7 +7,7 @@ description: Tell the Gossamer Wings admin which columns to list, search and fil
 
 By default, the admin knows only what the migrations tell it. A `Display`
 for a table adds more: what to call the table, which columns to list, what to
-search and filter by, what to check before a row is saved, and what staff can
+search and filter by, what to check before saving a row, and what staff can
 do to many rows at once.
 
 ## Display the Blog's Tables
@@ -51,8 +51,8 @@ wings::main(#[pages::app(), auth::app(), blog::app(), admin::app(tables: blog::a
 What each field does:
 
 - `label` is the table's name on the admin's pages.
-- `title` is the column used as a row's name: in links, in the picker of a
-  column that refers to it, and on delete pages. A comment's post is now picked by
+- `title` is the column that names a row: in links, in the picker of a
+  column that refers to it, and on delete pages. Staff now pick a comment's post by
   its title, not its id.
 - `list` is the columns the list shows. `ordering` sorts it, `-` first for
   newest first.
@@ -92,7 +92,7 @@ pub fn post(_ctx: Ctx, row: admin::Record) -> Map<String, String> {
 }
 ```
 
-A `Record` is the row about to be saved, with each column's value by name. An
+A `Record` is the row the admin is about to save, with each column's value by name. An
 empty map lets the save go ahead. A problem with the whole row goes under `""`.
 
 ## An Action
@@ -115,7 +115,7 @@ pub fn publish(ctx: Ctx, rows: Vec<admin::Record>) -> Result<String, HttpError> 
 ```
 
 The action returns a message, which the admin shows above the list. The
-action is recorded in the admin's log like any other change.
+admin's log records the action like any other change.
 
 ## Permissions
 

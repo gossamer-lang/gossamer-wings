@@ -15,14 +15,14 @@ The OpenAPI document of the site's routes ([API documentation](../topics/openapi
 pub struct Info
 ```
 
-What the document covers and where it is served.
+What the document covers and where the site serves it.
 
 | Field | Meaning |
 |---|---|
 | `title: String = "API"` |  |
 | `version: String = "0.1.0"` |  |
 | `description: String = ""` |  |
-| `paths: Vec<String> = #[]` | Only routes whose paths start with one of these are listed (`/api/`); every route if empty. |
+| `paths: Vec<String> = #[]` | The document lists only routes whose paths start with one of these (`/api/`); every route if empty. |
 
 ### `Operation`
 
@@ -42,7 +42,7 @@ One method of one path, as listed in the document.
 | `params: Vec<Param>` |  |
 | `body: json::Value` | The schema of the body; null for none. |
 | `body_required: bool` |  |
-| `login: bool` | Whether a signed-in user is needed, and which permission, if any. |
+| `login: bool` | Whether the route needs a signed-in user, and which permission, if any. |
 | `permission: String` |  |
 
 ### `Param`

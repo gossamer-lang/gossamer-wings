@@ -13,19 +13,19 @@ wings::mail::send(ctx, mail::Message { to: #[user.email], subject: "Welcome", te
 
 A message has `to`, `subject` and `text`, and may add `cc`, `bcc`, `reply_to`,
 and `html`, an HTML version sent alongside the text. `from` defaults to
-`[mail] from`. A line break in a header is refused, so text a visitor typed
+`[mail] from`. Wings refuses a line break in a header, so text a visitor typed
 can't inject a header.
 
 ## Where Mail Goes
 
 `[mail] backend` chooses:
 
-| Backend | Mail is |
+| Backend | Mail goes |
 |---|---|
-| `console` (default) | Printed to standard output, for development |
-| `files` | Written to the folder `[mail] dir`, one `.eml` file per message |
-| `memory` | Kept in memory, for tests to read back |
-| `smtp` | Sent through an SMTP server |
+| `console` (default) | To standard output, for development |
+| `files` | To the folder `[mail] dir`, one `.eml` file per message |
+| `memory` | Into memory, for tests to read back |
+| `smtp` | Through an SMTP server |
 
 ```toml
 [mail]
@@ -46,7 +46,7 @@ Set the password in `GOSWINGS_MAIL_PASSWORD`, not in the file.
 | `[mail] username`, `password` | `""`, `""` | Its credentials |
 | `[mail] security` | `"starttls"` | `starttls`; `implicit` for TLS from the first byte, on port 465; `plain` for a relay on this machine, with no credentials |
 
-Credentials are never sent without TLS.
+Wings never sends credentials without TLS.
 
 ## Links in Mail
 

@@ -40,7 +40,7 @@ pub fn migrations() -> Vec<Migration> {
 }
 ```
 
-The steps are written once and rendered for terndb or PostgreSQL.
+Write the steps once, and sqlx renders them for terndb or PostgreSQL.
 
 ## Rules
 
@@ -49,7 +49,7 @@ The steps are written once and rendered for terndb or PostgreSQL.
 - **Never edit a migration that has run** anywhere. Add a new one for each
   change.
 - Each migration runs in one transaction with its record in `sqlx_migrations`.
-  If a step fails, the whole migration is rolled back, and the next
+  If a step fails, the whole migration rolls back, and the next
   `wings migrate` tries it again.
 
 ## Column Types
@@ -71,8 +71,8 @@ rows.
 
 ## Required Columns
 
-`.required()` declares a column `NOT NULL`. An insert that leaves it out, or
-an update that empties it, is refused.
+`.required()` declares a column `NOT NULL`. The database refuses an insert
+that leaves it out, or an update that empties it.
 
 ## References
 
@@ -86,22 +86,22 @@ column("country", Type::Text).references("countries", column: "code")
 ```
 
 The database refuses a value that matches no row in the referenced table.
-NULL means no reference, and is allowed unless the column is required.
-Referencing columns are indexed, so finding the rows that point at a row is
-fast.
+NULL means no reference, and the database allows it unless the column is
+required. The database indexes referencing columns, so finding the rows that
+point at a row is fast.
 
-`on_delete` sets what happens to the referencing rows when the row they point
-at is deleted:
+`on_delete` sets what happens to the referencing rows when you delete the row
+they point at:
 
 | `OnDelete` | Effect |
 |---|---|
-| `Cascade` | They are deleted too |
-| `SetNull` | They stay, with the reference cleared |
-| `Restrict` | The delete is refused while any row points at it |
+| `Cascade` | Deletes them too |
+| `SetNull` | Keeps them and clears the reference |
+| `Restrict` | Refuses the delete while any row points at it |
 | `Default` (left out) | `SetNull` for a column that may be NULL, `Restrict` for a required one |
 
-The default keeps an optional reference from blocking a delete, and keeps a
-required reference from being lost. A cascade follows every reference in the
+The default lets a delete go ahead past an optional reference, and stops one
+that would break a required reference. A cascade follows every reference in the
 same transaction, across as many tables as it reaches.
 
 The [admin site](admin.md) uses references for row pickers, links between
@@ -109,7 +109,7 @@ rows, and the list of what a delete will remove.
 
 ## Order Across Apps
 
-Apps may be listed in any order. A migration runs after the migration that
+List the apps in any order. A migration runs after the migration that
 creates a table it references or changes, and otherwise in the order of the
 apps and their migration lists.
 
@@ -118,21 +118,21 @@ apps and their migration lists.
 | Step | Does |
 |---|---|
 | `Step::CreateTable(table, columns)` | Creates a table, unless it exists |
-| `Step::DropTable(table)` | Drops a table; refused while another table refers to it |
+| `Step::DropTable(table)` | Drops a table; the database refuses while another table refers to it |
 | `Step::AddColumn(table, column)` | Adds a column, NULL in the rows already there |
-| `Step::DropColumn(table, column)` | Drops a column; refused while another table refers to it |
+| `Step::DropColumn(table, column)` | Drops a column; the database refuses while another table refers to it |
 | `Step::CreateIndex(table, column)` | Indexes a column, for lookups by its value |
 | `Step::DropIndex(table, column)` | Drops an index |
 | `Step::Unique(table, columns)` | No two rows may have the same values in these columns |
 | `Step::DropUnique(table, columns)` | Drops a unique constraint |
-| `Step::Raw(driver, sql)` | SQL for one driver, run there and skipped on the other |
+| `Step::Raw(driver, sql)` | SQL that runs on one driver only |
 
-A new column is NULL in existing rows, so a required column can only be
-added to an empty table. For a table with rows, add the column as optional
+A new column is NULL in existing rows, so only an empty table can take
+a new required column. For a table with rows, add the column as optional
 and fill it in, or create a new table and copy the rows over.
 
-A unique constraint ignores rows with NULL in any of its columns. Adding one
-that existing rows already violate is refused.
+A unique constraint ignores rows with NULL in any of its columns. The database
+refuses one that existing rows already violate.
 
 ## Driver-Specific SQL
 
@@ -148,8 +148,8 @@ Migration {
 }
 ```
 
-The admin site does not read `Raw` steps, so a table or column made in one is
-not shown there.
+The admin site does not read `Raw` steps, so the admin does not show a table
+or column made in one.
 
 ## Running Migrations
 

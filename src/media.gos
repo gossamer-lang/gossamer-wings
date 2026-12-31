@@ -27,14 +27,14 @@ use {
     crate::views::{Ctx, HttpError, json}
 }
 
-/// The table of uploaded files, and the table for their contents when they
-/// are stored in the database.
+/// The table of uploaded files, and the table for their contents when the
+/// database stores them.
 pub const TABLE: String = "wings_media"
 pub const PARTS: String = "wings_media_parts"
 
 /// The route that serves a file, with its id as `id`.
 pub const FILE: String = "media-file"
-/// The route that files are posted to.
+/// The route that takes uploads.
 pub const UPLOAD: String = "media-upload"
 
 // The bytes stored per row. A range request reads only the rows it needs.
@@ -44,17 +44,17 @@ const PART_BYTES: i64 = 262_144
 #[derive(Debug, PartialEq)]
 pub struct Item {
     pub id: String = ""
-    /// The file name it was uploaded with.
+    /// The file name it came with.
     pub name: String = ""
     pub content_type: String = ""
     pub size: i64 = 0
-    /// When it was uploaded, in Unix milliseconds.
+    /// Its upload time, in Unix milliseconds.
     pub created: i64 = 0
     /// Who uploaded it; 0 when nobody was signed in.
     pub user_id: i64 = 0
 }
 
-/// Where the contents of uploaded files are stored.
+/// Where the contents of uploaded files live.
 pub trait Storage {
     /// Stores `data` under the new id `id`.
     fn put(&self, id: String, data: Vec<u8>) -> Result<(), errors::Error>
@@ -229,9 +229,9 @@ pub fn remove(ctx: Ctx, id: String) -> Result<(), errors::Error> {
     storage(ctx)?.remove(id)
 }
 
-/// The response to `r` for the file `id`: the whole file, or the requested
-/// range. `private` stops shared caches from storing it, for a file that only
-/// some people may see.
+/// The response to `r` for the file `id`: the whole file, or the range `r`
+/// asks for. `private` stops shared caches from storing it, for a file that
+/// only some people may see.
 pub fn serve(ctx: Ctx, r: http::Request, id: String, private: bool = false) -> Result<http::Response, HttpError> {
     let Some(item) = find(ctx, id)? else { return Err(HttpError::not_found()) }
     let mut file = media::File { content_type: item.content_type, size: item.size, etag: item.id }

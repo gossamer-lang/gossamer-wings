@@ -42,9 +42,9 @@ header whatever its case, `""` when absent.
 | `ctx.csrf_token()` | The CSRF token, on a route with `csrf` |
 
 `ctx.site` is the site itself: settings, routes, templates, the database
-pool and the mailer. It is built once at startup, and every request reads the
-same copy. A connection from `ctx.db()` goes back to the pool when it is no
-longer used, usually when the view returns.
+pool and the mailer. Wings builds it once at startup, and every request reads the
+same copy. A connection from `ctx.db()` goes back to the pool when nothing
+uses it any longer, usually when the view returns.
 
 ## Responses
 
@@ -65,7 +65,7 @@ fields included. The template reads it by field name
 
 `render_html` inserts each named piece of HTML into the page unchanged. Use it
 for HTML the site generated or sanitized, such as rendered Markdown. Anything
-a visitor wrote belongs in `data`, where it is escaped:
+a visitor wrote belongs in `data`, which the template escapes:
 
 ```gossamer
 render_html::<Shown>(ctx, "blog/post.html", shown, #[("html", web::markdown::render(post.body))])
@@ -80,9 +80,9 @@ twice. Before redirecting to a URL a visitor gave (`?next=`), check it with
 ## Absolute URLs
 
 Mail, feeds and sitemaps need a URL with its scheme and host.
-`views::absolute(ctx, r, path)` makes one, from `[server] base_url` when it is
-set, or from the host the request was sent to. Behind a reverse proxy, list
-the proxy in `[server] trusted_proxies` so its forwarded headers are trusted
+`views::absolute(ctx, r, path)` makes one, from `[server] base_url` when you
+set it, or from the request's host. Behind a reverse proxy, list
+the proxy in `[server] trusted_proxies` so Wings trusts its forwarded headers
 ([Run behind a proxy](../howto/proxy.md)).
 
 ## Errors
@@ -100,7 +100,7 @@ Any other error passed up with `?` becomes a 500. The site turns an
 `HttpError` into a page:
 
 - with `debug = true`, a 500 or a 404 shows the debug page: the error, the
-  call stack where it was raised, the request and the settings, with secrets
+  call stack that raised it, the request and the settings, with secrets
   and cookies masked ([Debugging](debugging.md));
 - otherwise the template `errors/<status>.html` renders, with `.status`,
   `.message` and `.path`, or plain text when there is none

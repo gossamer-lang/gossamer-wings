@@ -10,18 +10,18 @@ description: Find what went wrong in a Gossamer Wings site - the debug page for 
 With `debug = true`, a view that returns a 500 shows a page with:
 
 - the error, with the chain of errors that led to it;
-- the call stack where the error was raised, most recent call last;
+- the call stack that raised the error, most recent call last;
 - the request: method, path, query and headers;
 - the settings in effect.
 
-Secrets are masked: the secret key, passwords, tokens, cookies and
+The page masks secrets: the secret key, passwords, tokens, cookies and
 `Authorization` headers. A browser gets HTML; `curl` and other clients get
 plain text.
 
 A view that **panics** shows the same page, with the panic's message and the
-call stack where it happened. The panic is also printed to the console.
+call stack where it happened. The site also prints the panic to the console.
 
-A **404** lists the routes the path was tried against, so a typo in a pattern
+A **404** lists the routes Wings tried the path against, so a typo in a pattern
 is easy to spot.
 
 A live site, with `debug = false`, never shows these. Its error pages show
@@ -65,4 +65,4 @@ the development database. [Agents](../agents.md) lists them.
 | A template error that names a field | The template reads a field the view's data does not have |
 | A 405 | A route matches the path under another method |
 | The site refuses to start: no secret key | A route signs something and `[secret] key` is empty outside debug mode |
-| A new static file is not found | The static hash is computed at startup: restart the site |
+| A new static file is a 404 | The site computes the static hash at startup: restart it |

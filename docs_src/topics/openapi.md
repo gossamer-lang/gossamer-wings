@@ -18,11 +18,11 @@ wings::main(#[blog::app(), openapi::app(title: "Blog API", version: "1.0", paths
 | `version` | `"0.1.0"` | The API's version |
 | `description` | `""` | What the API is for |
 | `paths` | every route | Only the routes under these prefixes |
-| `prefix` | `""` | Where the document and page are served: `api/` serves `api/openapi.json` |
+| `prefix` | `""` | Where the site serves the document and page: `api/` serves `api/openapi.json` |
 
 ## What It Describes
 
-Each route is described from what it declares, so the document cannot drift
+The document describes each route from what it declares, so it cannot drift
 from the code:
 
 - its method and pattern; each capture is a path parameter;
@@ -32,7 +32,7 @@ from the code:
   Schema of the struct; fields with defaults and `Option`s are optional;
 - whether it needs a signed-in user, described as the session cookie it reads.
 
-Socket and agent routes are left out, since neither is a plain HTTP route.
+The document leaves out socket and agent routes, since neither is a plain HTTP route.
 
 ```gossamer
 urls::post_with::<NewPost>("api/posts", create, name: "post-create", about: "Writes a post", policy: login_required(permission: "blog.write"))

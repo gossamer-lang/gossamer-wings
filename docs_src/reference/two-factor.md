@@ -39,7 +39,7 @@ Turns off user `user_id`'s authenticator app and deletes their recovery codes.
 pub fn new_recovery_codes(site: Frozen<Site>, conn: &mut db::Db, user_id: i64) -> Result<Vec<String>, errors::Error>
 ```
 
-Replaces user `user_id`'s recovery codes with `RECOVERY_CODES` new ones, and returns them; only their digests are stored.
+Replaces user `user_id`'s recovery codes with `RECOVERY_CODES` new ones, and returns them; the table stores only their digests.
 
 ### `check`
 
@@ -47,7 +47,7 @@ Replaces user `user_id`'s recovery codes with `RECOVERY_CODES` new ones, and ret
 pub fn check(site: Frozen<Site>, conn: &mut db::Db, user_id: i64, code: String) -> Result<bool, errors::Error>
 ```
 
-Whether `code` is user `user_id`'s current app code or one of their recovery codes. An app code is accepted once: a later code must come from a later time step. A recovery code is used up.
+Whether `code` is user `user_id`'s current app code or one of their recovery codes. An app code works once: a later code must come from a later time step. A recovery code works once too.
 
 ### `app_setup_view`
 

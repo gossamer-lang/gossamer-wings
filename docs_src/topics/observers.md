@@ -17,7 +17,7 @@ wings::main(#[pages::app(), blog::app()], observers: #[events::log()])
 | Event | When | Fields |
 |---|---|---|
 | `Event::Matched` | A route matched | `route` (its name, or its pattern), `method`, `path` |
-| `Event::Answered` | The response was sent | `route`, `status`, `micros` since the request arrived |
+| `Event::Answered` | The site sent the response | `route`, `status`, `micros` since the request arrived |
 | `Event::Failed` | The view returned an error | `route`, `error` |
 | `Event::NotFound` | No route matched | `method`, `path` |
 
@@ -34,7 +34,7 @@ fn slow(e: events::Event) {
 wings::main(apps, observers: #[slow])
 ```
 
-With no observers, no events are created.
+With no observers, the site creates no events.
 
 ## Middleware for the Whole Site
 
@@ -64,7 +64,7 @@ default, 6, sends small bodies. A lower level spends less CPU on each response
 and sends a larger one: for a JSON list of a few KiB, level 1 takes about half
 the CPU time and its body is about a tenth larger.
 
-Nothing is on unless it is listed, even in debug mode. An unknown name stops
+Nothing is on unless you list it, even in debug mode. An unknown name stops
 the site at startup. For something only some routes need, use a
 [route policy](urls.md#route-policies), which costs nothing on the other
 routes.

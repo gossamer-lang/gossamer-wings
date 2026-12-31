@@ -1,6 +1,6 @@
 ---
 title: Templates
-description: Gossamer Wings templates - Go template syntax, escaping by context, extending a base page, where templates are found, and the functions a template can call.
+description: Gossamer Wings templates - Go template syntax, escaping by context, extending a base page, where Wings looks for templates, and the functions a template can call.
 ---
 
 # Templates
@@ -28,7 +28,7 @@ render::<Index>(ctx, "blog/index.html", Index { title: "Blog", posts })
 {{end}}
 ```
 
-## Where Templates Are Found
+## Where Wings Looks for Templates
 
 A view refers to a template by its path, such as `blog/index.html`. Wings
 looks in each app's `templates` folder, in the order the program lists the
@@ -40,8 +40,8 @@ An app puts its templates under a folder named after it
 (`src/blog/templates/blog/index.html`), so two apps' `index.html` never
 clash.
 
-With `debug = true` templates are read again at each render, so a change shows
-on the next request. Otherwise each is read once and cached.
+With `debug = true` Wings reads templates again at each render, so a change
+shows on the next request. Otherwise it reads each once and caches it.
 
 ## Extending a Base Page
 
@@ -114,7 +114,7 @@ Functions:
 
 | Value | On | Contains |
 |---|---|---|
-| `.static` | Every page | The prefix static files are served under, such as `/static/3f9a12c4e5b6/` |
+| `.static` | Every page | The prefix Wings serves static files under, such as `/static/3f9a12c4e5b6/` |
 | `.csrf_token`, `.csrf_field` | A route with `csrf` | The token, and the form field it goes in |
 | `.user` | Every page | Who is signed in, on a route with a session or a login: `.user.username`, `.user.email`, `.user.is_staff`, `.user.id`. Empty otherwise, which `{{if .user}}` tests |
 
@@ -130,9 +130,9 @@ text, so a typo in a template fails loudly in development. A field set to
 
 ## Escaping
 
-Everything a template writes is escaped for where it appears. A title with `<`
-in it shows as text; a URL in an `href` is escaped as a URL; a value inside
-`<script>` is written as a JavaScript value. To insert HTML the site generated
+A template escapes everything it writes for where it appears. A title with
+`<` in it shows as text; a URL in an `href` gets URL escaping; a value inside
+`<script>` becomes a JavaScript value. To insert HTML the site generated
 or sanitized, such as rendered Markdown, use `render_html` ([Views](views.md)).
 
 ## Checking Templates

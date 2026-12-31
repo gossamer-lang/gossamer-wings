@@ -27,7 +27,7 @@ On Windows, run the setup programs from the
 [Wings](https://github.com/gossamer-lang/gossamer-wings/releases) releases. The Wings
 releases also have `.deb`, `.rpm` and AppImage packages.
 
-To build `wings` from source, which also needs a Rust toolchain:
+Building `wings` from source also needs a Rust toolchain:
 
 ```sh
 git clone https://github.com/gossamer-lang/gossamer-wings
@@ -49,7 +49,7 @@ wings run          # http://127.0.0.1:8000
 The [tutorial](https://gossamer-lang.github.io/gossamer-wings/tutorial/) builds a blog from
 here.
 
-A project's `main` passes its apps to `wings::main`:
+`src/main.gos` is the whole program. It lists the site's apps, and `wings::main` serves them:
 
 ```gossamer
 use {pages, wings}
@@ -71,8 +71,8 @@ Site-wide middleware stays off until you list it under `[server] middleware`.
 `auth::app()` adds users, groups and permissions, with sign-in by password, a second
 factor from an authenticator app or by email, and sign-in with Google, GitHub, GitLab
 or any OpenID Connect provider (`[oidc.<name>]`). API routes take bearer tokens:
-API keys the site issues, or JWTs from an identity provider (`[jwt]`). Backends listed
-in `[auth] backends` decide who is who, and an app can add its own.
+API keys the site issues, or JWTs from an identity provider (`[jwt]`). The backends
+in `[auth] backends` recognise users, and an app can add its own.
 
 ## Agents
 

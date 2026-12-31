@@ -31,7 +31,7 @@ A socket handler: the upgrade request, the open connection, and the context. The
 pub struct Route
 ```
 
-A route: a pattern, a handler, and the requests it handles: an HTTP method (any method when empty), `SOCKET` for a WebSocket upgrade, or `AGENT` for an agent's tool call. `reverse` builds URLs by `name`, which is also an agent route's tool name. `about` describes the route, and `input` is the JSON Schema of its typed input (null for none); both are used for an agent route's tool and in the site's OpenAPI document.
+A route: a pattern, a handler, and the requests it handles: an HTTP method (any method when empty), `SOCKET` for a WebSocket upgrade, or `AGENT` for an agent's tool call. `reverse` builds URLs by `name`, which is also an agent route's tool name. `about` describes the route, and `input` is the JSON Schema of its typed input (null for none); an agent route's tool and the site's OpenAPI document use both.
 
 | Field | Meaning |
 |---|---|
@@ -53,7 +53,7 @@ A compiled route table: which route matches a request's path and method, and eac
 
 | Method | Does |
 |---|---|
-| `resolve(&self, method: String, path: String, upgrade: bool = false) -> Match` | The route for `method` and `path`. A WebSocket `upgrade` only matches `socket` routes, and any other request only matches method routes; `agent` routes are only called as tools, never here. Of the routes whose pattern matches, the first that accepts the method wins; a `GET` route also handles `HEAD`. |
+| `resolve(&self, method: String, path: String, upgrade: bool = false) -> Match` | The route for `method` and `path`. A WebSocket `upgrade` only matches `socket` routes, and any other request only matches method routes; `agent` routes run only as tools, never here. Of the routes whose pattern matches, the first that accepts the method wins; a `GET` route also handles `HEAD`. |
 | `has_socket_routes(&self) -> bool` | Whether any route is a `socket` route (see the `sockets` field). |
 | `event_name(&self, index: i64) -> String` | The name events use for the route at `index`: its name, or its pattern if it has none. |
 | `plan(&self, index: i64) -> Option<RoutePlan>` | The plan of the route at `index` from `Match::Found`. |
@@ -62,7 +62,7 @@ A compiled route table: which route matches a request's path and method, and eac
 | `documented(&self) -> Vec<RouteDoc>` | Every route reachable over HTTP (not `socket` or `agent` routes), in table order, as the OpenAPI document describes them. |
 | `agents(&self) -> Vec<AgentRoute>` | Every `agent` route, in table order. |
 | `captures_of(&self, name: String) -> Vec<String>` | The names of the captures in the pattern of the route named `name`, in order; empty when no route has that name. |
-| `reverse(&self, name: String, args: [(String, String)] = []) -> Result<String, errors::Error>` | The URL of the route named `name`, with its captures filled from `args`. An unknown name, or a capture whose value is missing from `args` or holds no segment, is an error. |
+| `reverse(&self, name: String, args: [(String, String)] = []) -> Result<String, errors::Error>` | The URL of the route named `name`, with its captures filled from `args`. An unknown name, or a capture whose value is missing from `args` or has no segment, is an error. |
 | `table(&self) -> Vec<(String, String, String)>` | `(method, pattern, name)` of every route, in the order they match. |
 
 ### `Match`
@@ -163,7 +163,7 @@ A view for `DELETE` at `pattern`.
 pub fn path_with<In>(pattern: String, view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>, name: String = "", policy: Policy = Policy
 ```
 
-A view taking typed input `In` for every method at `pattern`: `In` is filled from the captures, then the query, then the body (see `input::decode`), and a request that does not fit gets a 400 before the view runs.
+A view taking typed input `In` for every method at `pattern`: Wings fills `In` from the captures, then the query, then the body (see `input::decode`), and a request that does not fit gets a 400 before the view runs.
 
 ### `get_with`
 
@@ -219,7 +219,7 @@ A view that agents call as the tool `name`, described by `about`, taking a body 
 pub fn include(prefix: String, routes: Vec<Route>, policy: Policy = Policy
 ```
 
-`routes` mounted under `prefix` (`"blog/"`), as an app's routes are mounted in a site. Each route takes from `policy` any parts it leaves unset.
+`routes` mounted under `prefix` (`"blog/"`), as a site mounts an app's routes. Each route takes from `policy` any parts it leaves unset.
 
 ### `valid_tool_name`
 
@@ -245,7 +245,7 @@ Builds the route table. A pattern that does not compile, two routes with the sam
 pub const SOCKET: String = "SOCKET"
 ```
 
-The method a `socket` route is listed under.
+The method name of a `socket` route.
 
 ### `AGENT`
 
@@ -253,7 +253,7 @@ The method a `socket` route is listed under.
 pub const AGENT: String = "AGENT"
 ```
 
-The method an `agent` route is listed under.
+The method name of an `agent` route.
 
 ### `RESERVED_PREFIX`
 

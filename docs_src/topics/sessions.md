@@ -29,13 +29,13 @@ touches no cookie and does no session work.
 | `ctx.renew_session()` | Moves the session to a new id, as signing in does |
 | `ctx.end_session()` | Clears the session and removes the cookie |
 
-The session is saved after the view returns, and only if the view changed
+Wings saves the session after the view returns, and only if the view changed
 it. To store a struct, encode it: `ctx.set_session("cart", json::encode(cart)?)`.
 
 ## Where Sessions Live
 
-By default the whole session is stored in a cookie signed with the site's
-secret key. The browser can read it but not change it, and the server stores
+By default the whole session lives in a cookie that the site's secret key
+signs. The browser can read it but not change it, and the server stores
 nothing. A large session makes every request larger, and the server can't end
 a session before it expires.
 
@@ -65,8 +65,8 @@ too, since the development server uses plain HTTP.
 
 ## The Secret Key
 
-Sessions, CSRF tokens and mailed links are signed with keys derived from
-`[secret] key`, one per use, so a key leaked from one use can't be used for
+Wings signs sessions, CSRF tokens and mailed links with keys it derives from
+`[secret] key`, one per use, so a key that leaks from one use doesn't work for
 another. `wings new` writes a random key into `settings.toml`. On a live site,
 set it in `GOSWINGS_SECRET_KEY` and keep it out of the file. Changing it ends
 every session and turns off every authenticator app.

@@ -22,11 +22,11 @@ One app of a project: its routes, the migrations for its tables, and the folders
 | `name: String` |  |
 | `urls: Vec<Route> = #[]` |  |
 | `migrations: Vec<Migration> = #[]` |  |
-| `templates: String = ""` | A folder of templates, searched before the project's. |
-| `statics: String = ""` | A folder of static files, searched before the project's. |
+| `templates: String = ""` | A folder of templates, which the site searches before the project's. |
+| `statics: String = ""` | A folder of static files, which the site searches before the project's. |
 | `folders: Vec<String> = #[]` | Other folders the app reads at run time, such as its messages or Markdown pages, which `wings build` packages with the site. |
 | `tools: Vec<agents::Tool> = #[]` | Tools the app offers agents, in addition to its `agent` routes. |
-| `default_templates: Vec<(String, String)> = #[]` | Templates the app includes, as `(name, text)`, used unless the project has a template of the same name. |
+| `default_templates: Vec<(String, String)> = #[]` | Templates the app includes, as `(name, text)`, which the site uses unless the project has a template of the same name. |
 | `commands: Vec<Command> = #[]` | Commands the app adds to `wings`: `wings <name> [args]` runs one. |
 | `backends: Vec<auth::Backend> = #[]` | Ways of recognising users the app offers; `[auth] backends` turns them on by name. |
 
@@ -122,7 +122,7 @@ The backends `[auth] backends` names, in its order, from those the `apps` offer.
 pub fn keys(settings: Settings, needed: bool) -> Result<Keys, errors::Error>
 ```
 
-The keys derived from `[secret] key`, one per use. A site that signs nothing needs no key; otherwise it needs `[secret] key`, except in debug mode, where a key generated at startup is used until the process ends.
+The keys derived from `[secret] key`, one per use. A site that signs nothing needs no key; otherwise it needs `[secret] key`, except in debug mode, where the site generates a key at startup and uses it until the process ends.
 
 ### `static_dirs`
 
@@ -130,7 +130,7 @@ The keys derived from `[secret] key`, one per use. A site that signs nothing nee
 pub fn static_dirs(settings: Settings, apps: Vec<App>) -> Vec<String>
 ```
 
-The folders static files are served from: each app's, then the project's.
+The folders the site serves static files from: each app's, then the project's.
 
 ### `handler`
 
@@ -146,7 +146,7 @@ The handler that serves `site`, with the agents endpoint if `[agents]` enables i
 pub fn dispatch(site: Site, r: http::Request) -> http::Response
 ```
 
-The response from the route that matches `r`, or the error page. A WebSocket upgrade goes to the `socket` routes, and its connection is passed to the route's handler.
+The response from the route that matches `r`, or the error page. A WebSocket upgrade goes to the `socket` routes, and the route's handler gets its connection.
 
 ### `main`
 
@@ -154,7 +154,7 @@ The response from the route that matches `r`, or the error page. A WebSocket upg
 pub fn main(apps: Vec<App>, observers: Vec<events::Observer> = #[])
 ```
 
-Reads `settings.toml` and runs the command the program was started with, for `apps`. On failure it prints the error and exits with status 1. While the site serves, `observers` are notified of every request's events (see `events`).
+Reads `settings.toml` and runs the command on the program's command line, for `apps`. On failure it prints the error and exits with status 1. While the site serves, it notifies `observers` of every request's events (see `events`).
 
 ### `run_command`
 
@@ -186,7 +186,7 @@ Issues an API key for agents to the user `username`, and prints it once.
 pub fn serve(settings: Settings, apps: Vec<App>, observers: Vec<events::Observer> = #[]) -> Result<(), errors::Error>
 ```
 
-Serves the site at `[server] addr` until the process is stopped, notifying `observers` of each request's events.
+Serves the site at `[server] addr` until the process stops, notifying `observers` of each request's events.
 
 ### `server`
 
@@ -194,7 +194,7 @@ Serves the site at `[server] addr` until the process is stopped, notifying `obse
 pub fn server(settings: Settings) -> http::Server
 ```
 
-The server `serve` runs a site on, configured from `[server]`, without a listener yet. A debug site can be reloaded while the process runs, so its server releases the site when it stops.
+The server `serve` runs a site on, configured from `[server]`, without a listener yet. A debug site can reload while the process runs, so its server releases the site when it stops.
 
 ### `tls_listener`
 
@@ -202,7 +202,7 @@ The server `serve` runs a site on, configured from `[server]`, without a listene
 pub fn tls_listener(settings: Settings) -> Result<Option<TlsListener>, errors::Error>
 ```
 
-The HTTPS listener from `[tls]`. Its certificate and key are read now, so a missing or invalid file stops the site before it serves. `None` if `[tls] addr` is unset.
+The HTTPS listener from `[tls]`. It reads its certificate and key now, so a missing or invalid file stops the site before it serves. `None` if `[tls] addr` is unset.
 
 ### `serve_handler`
 
@@ -210,7 +210,7 @@ The HTTPS listener from `[tls]`. Its certificate and key are read now, so a miss
 pub fn serve_handler(server: http::Server, handler: Handler, names: Vec<String>) -> Result<(), errors::Error>
 ```
 
-Serves `handler` on `server`'s listeners, wrapped in the middleware listed in `names`, first outermost (see `settings::MIDDLEWARE`). With none listed, the handler is served unwrapped.
+Serves `handler` on `server`'s listeners, wrapped in the middleware listed in `names`, first outermost (see `settings::MIDDLEWARE`). With none listed, it serves the handler unwrapped.
 
 ### `nothing_to_migrate`
 
@@ -218,7 +218,7 @@ Serves `handler` on `server`'s listeners, wrapped in the middleware listed in `n
 pub fn nothing_to_migrate(apps: Vec<App>) -> String
 ```
 
-What `wings migrate` reports for a site whose apps have no migrations: which apps it checked and where tables are declared.
+What `wings migrate` reports for a site whose apps have no migrations: which apps it checked and where an app declares tables.
 
 ### `migrate`
 
@@ -260,7 +260,7 @@ The version of Wings.
 pub const SKILL_CARD: String = comptime { fs::read_to_string("SKILL.md").unwrap() }
 ```
 
-The Wings skill card (`src/SKILL.md`), embedded when Wings is built and served by `wings mcp` as `wings://skill-card`. A missing card fails the build.
+The Wings skill card (`src/SKILL.md`), which the Wings build embeds and `wings mcp` serves as `wings://skill-card`. A missing card fails the build.
 
 ### `BUILT_IN_COMMANDS`
 

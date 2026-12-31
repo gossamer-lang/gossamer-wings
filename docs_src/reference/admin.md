@@ -23,7 +23,7 @@ A row as the admin reads and writes it: each column's value, by name.
 pub type Check = Fn(Ctx, Record) -> Map<String, String>
 ```
 
-Checks a row before it is saved, the way the app would. Returns the problems with each column by name, and with the whole row under `""`. An empty map means the row is valid.
+Checks a row before the admin saves it, the way the app would. Returns the problems with each column by name, and with the whole row under `""`. An empty map means the row is valid.
 
 ### `RowAccess`
 
@@ -63,14 +63,14 @@ How the admin shows one table. Every part is optional.
 | `title: String = ""` | The column used as a row's title in links, pickers, and delete pages; the first text column by default. |
 | `list: Vec<String> = #[]` | The columns shown in the list, in order; every column by default. |
 | `search: Vec<String> = #[]` | Text columns to search; with none, the list has no search box. |
-| `filters: Vec<String> = #[]` | Columns the list can be filtered by: yes or no for a `Bool`, a row of the referenced table for a reference, a range for a number or a time, and an exact value for anything else. |
+| `filters: Vec<String> = #[]` | Columns that filter the list: yes or no for a `Bool`, a row of the referenced table for a reference, a range for a number or a time, and an exact value for anything else. |
 | `readonly: Vec<String> = #[]` | Columns shown in the form but not editable. |
 | `hidden: Vec<String> = #[]` | Columns the admin does not show. |
 | `ordering: String = ""` | The column to sort the list by, with a leading `-` for descending (`"-published"`); newest first by default. |
 | `per_page: i64 = 50` |  |
-| `check: Option<Check> = None` | The app's checks on a row before it is saved, in addition to the admin's checks of each column's type and whether it is required. |
+| `check: Option<Check> = None` | The app's checks on a row before the admin saves it, in addition to the admin's checks of each column's type and whether it is required. |
 | `actions: Vec<Action> = #[]` | Actions staff can run on selected rows, in addition to deleting them. |
-| `owner: String = ""` | The column holding the id of the `wings::auth` user who owns a row, used by the `_own` permissions. |
+| `owner: String = ""` | The column with the id of the `wings::auth` user who owns a row, which the `_own` permissions use. |
 | `row_access: Option<RowAccess> = None` | A per-row check, for access rules the permissions cannot express. |
 
 ### `Table`
@@ -108,7 +108,7 @@ The words the admin's pages use, in one language.
 pub fn schema(migrations: Vec<Migration>) -> Vec<Table>
 ```
 
-The tables that result from applying `migrations` in order. Raw SQL steps for a single driver (`Step::Raw`) are ignored.
+The tables that result from applying `migrations` in order. It ignores raw SQL steps for a single driver (`Step::Raw`).
 
 ### `migrations`
 
@@ -124,7 +124,7 @@ The admin's table: its change log.
 pub fn words() -> Result<i18n::Catalogs<Words>, errors::Error>
 ```
 
-The admin's text in each language it is translated into, English first.
+The admin's text in each of its languages, English first.
 
 ### `app`
 
@@ -132,7 +132,7 @@ The admin's text in each language it is translated into, English first.
 pub fn app(prefix: String = "admin/", tables: Vec<Display> = #[], hide: Vec<String> = #[]) -> App
 ```
 
-The admin site under `prefix`, showing the apps' tables except those in `hide`, each as its `Display` in `tables` describes. Also add `wings::auth::app()`, since the admin needs its users. The pages use each language in `[i18n] locales` that the admin is translated into, and English otherwise.
+The admin site under `prefix`, showing the apps' tables except those in `hide`, each as its `Display` in `tables` describes. Also add `wings::auth::app()`, since the admin needs its users. The pages use each language in `[i18n] locales` that the admin has, and English otherwise.
 
 ## Constants
 

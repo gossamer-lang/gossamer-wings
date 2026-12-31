@@ -1,6 +1,6 @@
 ---
 title: Projects and apps
-description: How a Gossamer Wings site is made of a project and apps, what an App contains, the wings command and the commands an app adds.
+description: How a project and its apps make up a Gossamer Wings site, what an App contains, the wings command and the commands an app adds.
 ---
 
 # Projects and Apps
@@ -25,7 +25,7 @@ required: a project is any Gossamer program that calls `wings::main`.
 
 ## The Program
 
-`src/main.gos` lists the apps and passes them to `wings::main`:
+`src/main.gos` lists the apps and calls `wings::main` with them:
 
 ```gossamer
 use {blog, pages, wings, wings::{admin, auth}}
@@ -35,9 +35,9 @@ fn main() {
 }
 ```
 
-`wings::main` reads `settings.toml`, runs the command the program was
-started with (`run` when none), and exits with status 1 after printing any
-error. Observers can be passed beside the apps
+`wings::main` reads `settings.toml`, runs the command you gave the
+program (`run` when none), and exits with status 1 after printing any
+error. It also takes observers beside the apps
 ([Observers and middleware](observers.md)).
 
 ## Apps
@@ -49,11 +49,11 @@ An app is a value of `wings::App`:
 | `name` | The app's name, used in messages |
 | `urls` | Its routes ([URLs and routing](urls.md)) |
 | `migrations` | Its tables ([Migrations](migrations.md)) |
-| `templates` | A folder of templates, searched before the project's |
-| `statics` | A folder of static files, served before the project's |
+| `templates` | A folder of templates, which Wings searches before the project's |
+| `statics` | A folder of static files, which Wings serves before the project's |
 | `folders` | Other folders it reads at run time, such as messages or Markdown pages, which `wings build` packs with the site |
 | `tools` | Tools it offers agents ([Agents](../agents.md)) |
-| `default_templates` | Templates it ships as text, used until the project writes one of the same name |
+| `default_templates` | Templates it ships as text, which the site uses until the project writes one of the same name |
 | `commands` | Commands it adds to `wings` |
 
 Every field but `name` is optional. An app that needs settings takes them as
@@ -80,7 +80,7 @@ Apps that come with Wings:
 ## The Order of Apps
 
 Routes match in the order the apps list them, then in the order each app lists
-its routes. Templates and static files are looked for in each app's folder in
+its routes. Wings looks for templates and static files in each app's folder in
 the same order, then in the project's. Migrations run in app order, except that
 a migration runs after the one that creates a table it refers to or changes.
 
@@ -111,7 +111,7 @@ commands:
 `./mysite migrate`. [Commands](../reference/commands.md) has each one's
 options.
 
-`wings` finds the Gossamer toolchain on the `PATH`, or at the path set in
+`wings` finds the Gossamer toolchain on the `PATH`, or at the path in
 `GOS`.
 
 ## An App's Commands
@@ -138,14 +138,14 @@ fn publish_due(settings: Settings, args: Vec<String>) -> Result<(), errors::Erro
 
 ## Settings
 
-`settings.toml` lists only what differs from the defaults. Any key can be set
-from the environment as `GOSWINGS_<SECTION>_<KEY>`:
+`settings.toml` lists only what differs from the defaults. An environment
+variable named `GOSWINGS_<SECTION>_<KEY>` sets any key:
 
 ```sh
 GOSWINGS_SERVER_ADDR=0.0.0.0:8080 GOSWINGS_SECRET_KEY=... ./mysite run
 ```
 
-A list is written with commas: `GOSWINGS_TEMPLATES_DIRS="templates, shared"`.
+Write a list with commas: `GOSWINGS_TEMPLATES_DIRS="templates, shared"`.
 
 An app can read a section of `settings.toml` into a struct. Fields the file
 leaves out keep their defaults:

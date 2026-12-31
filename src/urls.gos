@@ -15,9 +15,9 @@ pub type View = Fn(http::Request, Ctx) -> Result<http::Response, HttpError>
 /// context. The connection closes when the handler returns.
 pub type SocketView = Fn(http::Request, websocket::Conn, Ctx)
 
-/// The method a `socket` route is listed under.
+/// The method name of a `socket` route.
 pub const SOCKET: String = "SOCKET"
-/// The method an `agent` route is listed under.
+/// The method name of an `agent` route.
 pub const AGENT: String = "AGENT"
 /// The prefix of the development tools' names, which no route may take.
 pub const RESERVED_PREFIX: String = "wings_"
@@ -33,12 +33,12 @@ enum Segment {
     Rest(String)
 }
 
-/// A route: a pattern, a handler, and the requests it handles: an HTTP
-/// method (any method when empty), `SOCKET` for a WebSocket upgrade, or
-/// `AGENT` for an agent's tool call. `reverse` builds URLs by `name`, which is
-/// also an agent route's tool name. `about` describes the route, and `input`
-/// is the JSON Schema of its typed input (null for none); both are used for
-/// an agent route's tool and in the site's OpenAPI document.
+/// A route: a pattern, a handler, and the requests it handles: an HTTP method
+/// (any method when empty), `SOCKET` for a WebSocket upgrade, or `AGENT` for
+/// an agent's tool call. `reverse` builds URLs by `name`, which is also an
+/// agent route's tool name. `about` describes the route, and `input` is the
+/// JSON Schema of its typed input (null for none); an agent route's tool and
+/// the site's OpenAPI document use both.
 pub struct Route {
     pub method: String
     pub pattern: String
@@ -86,8 +86,8 @@ fn typed<In>(view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpErro
     |r, ctx| input::answer_with::<In>(view, r, ctx, fields)
 }
 
-/// A view taking typed input `In` for every method at `pattern`: `In` is
-/// filled from the captures, then the query, then the body (see
+/// A view taking typed input `In` for every method at `pattern`: Wings fills
+/// `In` from the captures, then the query, then the body (see
 /// `input::decode`), and a request that does not fit gets a 400 before the
 /// view runs.
 pub fn path_with<In>(pattern: String, view: Fn(http::Request, In, Ctx) -> Result<http::Response, HttpError>, name: String = "", policy: Policy = Policy {}, about: String = "") -> Route {
@@ -126,9 +126,8 @@ pub fn agent(pattern: String, view: View, name: String, about: String, input: Op
     Route { method: AGENT, pattern, name, about, input: input.unwrap_or(json::Value::Null), view: Some(view) }
 }
 
-/// `routes` mounted under `prefix` (`"blog/"`), as an app's routes are
-/// mounted in a site. Each route takes from `policy` any parts it leaves
-/// unset.
+/// `routes` mounted under `prefix` (`"blog/"`), as a site mounts an app's
+/// routes. Each route takes from `policy` any parts it leaves unset.
 pub fn include(prefix: String, routes: Vec<Route>, policy: Policy = Policy {}) -> Vec<Route> {
     routes.map(|r| {
         let mut moved = r
@@ -448,9 +447,9 @@ fn matching_routes(routes: Vec<Route>, compiled: Vec<Vec<Segment>>, path: String
 impl Urls {
     /// The route for `method` and `path`. A WebSocket `upgrade` only matches
     /// `socket` routes, and any other request only matches method routes;
-    /// `agent` routes are only called as tools, never here. Of the routes
-    /// whose pattern matches, the first that accepts the method wins; a
-    /// `GET` route also handles `HEAD`.
+    /// `agent` routes run only as tools, never here. Of the routes whose
+    /// pattern matches, the first that accepts the method wins; a `GET` route
+    /// also handles `HEAD`.
     pub fn resolve(&self, method: String, path: String, upgrade: bool = false) -> Match {
         self.resolve_after(method, path, upgrade, false)
     }
@@ -617,7 +616,7 @@ impl Urls {
 
     /// The URL of the route named `name`, with its captures filled from
     /// `args`. An unknown name, or a capture whose value is missing from
-    /// `args` or holds no segment, is an error.
+    /// `args` or has no segment, is an error.
     pub fn reverse(&self, name: String, args: [(String, String)] = []) -> Result<String, errors::Error> {
         for i in 0..self.routes.len() {
             if self.routes[i].name != name {

@@ -42,8 +42,8 @@ pub struct Client {
 }
 
 /// A database for one test: a new terndb folder, or, with the `postgres`
-/// feature, a new schema in `WINGS_TEST_POSTGRES_URL`. It is deleted when the
-/// last copy of the handle is dropped.
+/// feature, a new schema in `WINGS_TEST_POSTGRES_URL`. The last copy of the
+/// handle deletes it when it goes out of scope.
 pub struct TestDatabase {
     folder: Option<fs::TempDir> = None
     schema: String = ""
@@ -198,8 +198,8 @@ impl Client {
         self.send(method, target, headers, body)
     }
 
-    /// The response to `r`, sent with the client's cookies; any cookies the
-    /// response sets are kept.
+    /// The response to `r`, sent with the client's cookies; the client keeps
+    /// any cookies the response sets.
     pub fn request(&mut self, r: http::Request) -> http::Response {
         let mut out = r
         if !self.cookies.is_empty() {
@@ -242,8 +242,7 @@ pub fn location(r: http::Response) -> String {
     header(r, "location")
 }
 
-/// The value of `r`'s header `name`, matched case-insensitively; "" if
-/// absent.
+/// The value of `r`'s header `name`, whatever its case; "" if absent.
 pub fn header(r: http::Response, name: String) -> String {
     r.headers.iter().find(|(k, _)| k.to_lowercase() == name.to_lowercase()).map(|(_, v)| v).unwrap_or("")
 }

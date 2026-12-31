@@ -1,6 +1,6 @@
 ---
 title: Security
-description: What Gossamer Wings does to keep a site safe - escaping, bound queries, CSRF checks, signed cookies, password hashing, throttling, security headers, rate limits and checked uploads - and what is left to you.
+description: What Gossamer Wings does to keep a site safe - escaping, bound queries, CSRF checks, signed cookies, password hashing, throttling, security headers, rate limits and checked uploads - and what you still have to do.
 ---
 
 # Security
@@ -55,8 +55,9 @@ their own, and token requests ignore the session cookie.
 
 ## Cookies and Secrets
 
-- Session and CSRF cookies are signed, `HttpOnly`, `SameSite=Lax`, and sent
-  over HTTPS only unless the site is in debug mode.
+- Wings signs session and CSRF cookies, marks them `HttpOnly` and
+  `SameSite=Lax`, and sends them over HTTPS only unless the site is in debug
+  mode.
 - Each use derives a separate key from `[secret] key`. Keep the key out of
   `settings.toml` on a live site: set `GOSWINGS_SECRET_KEY`.
 - The debug page and the development tools mask secrets: the secret key,
@@ -64,17 +65,17 @@ their own, and token requests ignore the session cookie.
 
 ## Passwords and Sign-In
 
-- Passwords are stored as Argon2id hashes. Signing in as a name that doesn't
+- Wings stores passwords as Argon2id hashes. Signing in as a name that doesn't
   exist takes as long as one that does.
-- Failed sign-ins are [throttled](auth.md#throttling), with counts in the
+- Wings [throttles](auth.md#throttling) failed sign-ins, with counts in the
   database so every server sees them.
 - Changing a password ends every older session.
-- Reset links, sign-in codes and recovery codes are stored as digests and
-  work once. All but recovery codes expire.
-- Authenticator app secrets are encrypted, each app code works once, and
-  wrong codes are limited per user.
+- Wings stores reset links, sign-in codes and recovery codes as digests, and
+  each works once. All but recovery codes expire.
+- Wings encrypts authenticator app secrets, accepts each app code once, and
+  limits wrong codes per user.
 - Signing in with another site checks the state, nonce and PKCE verifier, and
-  the ID token's signature, issuer and audience. Accounts are linked by email
+  the ID token's signature, issuer and audience. It links accounts by email
   only with `link_by_email`, and only if the provider verified the email.
 - Bearer JWTs must name the `[jwt]` issuer and an audience, and use an
   algorithm from `[jwt] algorithms`. A published key only verifies its own
@@ -106,18 +107,18 @@ For the whole site, list middleware in `[server] middleware`:
 ## Uploads
 
 An upload's type comes from its bytes, not from what the upload claims.
-Only images, audio, video and PDF files are accepted, each within its size
+Wings accepts only images, audio, video and PDF files, each within its size
 limit ([Uploads](media.md)).
 
 ## The Admin and Development Tools
 
 - Every admin page needs a signed-in staff user and a permission per table
-  and action; every change is logged.
+  and action, and the admin logs every change.
 - The development tools (`wings mcp`) work only with `debug = true`, so a live
   site never serves them.
 - A live site shows no error details: the debug page needs `debug = true`.
 
-## What Is Left to You
+## What You Still Have to Do
 
 - Serve the site over HTTPS ([Serve HTTPS](../howto/https.md), or a proxy).
 - Keep `[secret] key` and database passwords secret, and `debug = false` on a

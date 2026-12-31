@@ -15,7 +15,7 @@ The site's database: the driver for this build, connections and migrations ([Dat
 pub type Driver = chosen::Driver
 ```
 
-The database driver for this build: terndb, or, with the `postgres` feature, pgsql-gos's pipelined driver, whose connections share `[database] pool` sessions. It is chosen at compile time, so queries call it directly with no dynamic dispatch.
+The database driver for this build: terndb, or, with the `postgres` feature, pgsql-gos's pipelined driver, whose connections share `[database] pool` sessions. The build picks it at compile time, so queries call it directly with no dynamic dispatch.
 
 ### `Db`
 
@@ -41,7 +41,7 @@ A pool of connections through [`Driver`], shared between requests.
 pub fn dialect() -> sqlx::dialect::Dialect
 ```
 
-The SQL dialect of this build's database. It needs no connection, so a query with a fixed shape can be rendered at compile time: `const BY_ID: String = comptime { sqlx::query::select("posts").where_eq("id", 0).sql(wings::db::dialect()) }`.
+The SQL dialect of this build's database. It needs no connection, so a query with a fixed shape can render at compile time: `const BY_ID: String = comptime { sqlx::query::select("posts").where_eq("id", 0).sql(wings::db::dialect()) }`.
 
 ### `register_drivers`
 
@@ -57,7 +57,7 @@ Registers the driver with `std::database::sql`, for tools that open a database b
 pub fn pool(settings: Settings) -> Result<Pool, errors::Error>
 ```
 
-The pool described by `[database]`. Its connections are cheap to keep open, both terndb's and the pipelined PostgreSQL driver's, so each worker keeps one; for PostgreSQL, `[database] pool` limits the sessions they share.
+The pool `[database]` describes. Its connections are cheap to keep open, both terndb's and the pipelined PostgreSQL driver's, so each worker keeps one; for PostgreSQL, `[database] pool` limits the sessions they share.
 
 ### `open`
 

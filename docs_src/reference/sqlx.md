@@ -40,7 +40,7 @@ A connection through the driver `D`, with its SQL dialect.
 pub struct Pool<D: sql::Driver>
 ```
 
-Connections shared between goroutines, each given out as a [`Db`].  A connection returns to the pool when the last copy of its `Db` is dropped, and keeps its prepared statements, which a driver stores in the connection's shared state. Idle connections wait in the shard of the worker thread that last used them, so a goroutine takes a connection from its own worker's shard without touching the others. A pool from [`pool`] has at most `size` connections open, and an `acquire` beyond that waits for one to be returned; a pool from [`worker_pool`] opens as many as goroutines use at once.
+Connections shared between goroutines, each given out as a [`Db`].  A connection returns to the pool when the last copy of its `Db` goes out of scope, and keeps its prepared statements, which a driver stores in the connection's shared state. Idle connections wait in the shard of the worker thread that last used them, so a goroutine takes a connection from its own worker's shard without touching the others. A pool from [`pool`] has at most `size` connections open, and an `acquire` beyond that waits for one to be returned; a pool from [`worker_pool`] opens as many as goroutines use at once.
 
 | Method | Does |
 |---|---|
@@ -86,7 +86,7 @@ One row of a result, with its values read by column name.
 pub fn open<D: sql::Driver>(driver: D, name: String, url: String) -> Result<Db<D>, errors::Error>
 ```
 
-Opens a connection through `driver`, registered as `name`; sqlx renders queries in that driver's dialect. The connection closes when the last copy of the `Db` is dropped.
+Opens a connection through `driver`, registered as `name`; sqlx renders queries in that driver's dialect. The connection closes when the last copy of the `Db` goes out of scope.
 
 #### `pool`
 
@@ -94,7 +94,7 @@ Opens a connection through `driver`, registered as `name`; sqlx renders queries 
 pub fn pool<D: sql::Driver>(driver: D, name: String, url: String, size: i64) -> Result<Pool<D>, errors::Error>
 ```
 
-A pool of up to `size` connections through `driver`, registered as `name`. Connections are opened when first needed.
+A pool of up to `size` connections through `driver`, registered as `name`. It opens each connection when first needed.
 
 #### `worker_pool`
 
@@ -134,7 +134,7 @@ The row `q` selects, or `None`; more than one is an error.
 pub fn fetch_all<T: Default, D: sql::Driver>(db: &mut Db<D>, text: String, args: Vec<sql::Value>) -> Result<Vec<T>, errors::Error>
 ```
 
-Every row the SQL `text` selects with `args` bound, each decoded into a `T`. The text is written in the driver's dialect and sent unchanged, like Rust's `sqlx::query_as` and Go's `sqlx.Select`; each connection prepares it once.
+Every row the SQL `text` selects with `args` bound, each decoded into a `T`. Write the text in the driver's dialect; sqlx sends it unchanged, like Rust's `sqlx::query_as` and Go's `sqlx.Select`; each connection prepares it once.
 
 #### `fetch_one`
 
@@ -266,7 +266,7 @@ The kind of query.
 pub struct Query
 ```
 
-A query built as a value and rendered for a dialect: a select, count, insert, update, or delete on one table, or SQL text written for one driver. Conditions are joined with `AND`.
+A query built as a value and rendered for a dialect: a select, count, insert, update, or delete on one table, or SQL text written for one driver. `AND` joins the conditions.
 
 | Method | Does |
 |---|---|
@@ -293,7 +293,7 @@ A query built as a value and rendered for a dialect: a select, count, insert, up
 pub fn contains_pattern(text: String) -> String
 ```
 
-A `LIKE` pattern that matches any text containing `text`. `%`, `_`, and `\` in `text` are escaped with `\` (LIKE's default escape character) so they match literally.
+A `LIKE` pattern that matches any text containing `text`. It escapes `%`, `_`, and `\` in `text` with `\` (LIKE's default escape character) so they match literally.
 
 #### `select`
 
@@ -364,7 +364,7 @@ Migrations: tables, columns, references and the steps that change a schema.
 pub enum Type
 ```
 
-A column type, which each dialect maps to one of its own types.
+A column type, which each dialect maps to one of its types.
 
 | Variant | Meaning |
 |---|---|
@@ -388,10 +388,10 @@ What deleting a row does to the rows that reference it.
 
 | Variant | Meaning |
 |---|---|
-| `Default` | `SetNull` for a column that can be NULL, `Restrict` for a `required` one: an optional reference is cleared, and a required reference prevents the delete. |
-| `Restrict` | The delete is refused while any row references it. |
-| `Cascade` | The rows that reference it are deleted too. |
-| `SetNull` | The rows that reference it are kept, with the reference set to NULL. |
+| `Default` | `SetNull` for a column that can be NULL, `Restrict` for a `required` one: the delete clears an optional reference, and a required reference prevents it. |
+| `Restrict` | The database refuses the delete while any row references it. |
+| `Cascade` | The delete also removes the rows that reference it. |
+| `SetNull` | The rows that reference it stay, with the reference set to NULL. |
 
 #### `Reference`
 
@@ -493,7 +493,7 @@ The SQL type for `ty` on `d`.
 pub fn run<D: sql::Driver>(db: &mut Db<D>, migrations: Vec<Migration>) -> Result<Vec<String>, errors::Error>
 ```
 
-Applies each pending migration in `migrations`, in order, and returns the ids applied. A migration's steps and its record are written in one transaction. On a dialect whose rollback cannot undo changes, the steps completed before a failure remain, so every step is safe to run again.
+Applies each pending migration in `migrations`, in order, and returns the ids applied. One transaction writes a migration's steps and its record. On a dialect whose rollback cannot undo changes, the steps completed before a failure remain, so every step is safe to run again.
 
 #### `ordered`
 
@@ -501,7 +501,7 @@ Applies each pending migration in `migrations`, in order, and returns the ids ap
 pub fn ordered(migrations: Vec<Migration>) -> Result<Vec<Migration>, errors::Error>
 ```
 
-`migrations` in an order they can run in: as listed, except that a migration that references or changes a table created by another runs after it, so apps can be listed in any order. Each app's migrations (the id before the first `.`) keep their order.
+`migrations` in an order they can run in: as listed, except that a migration that references or changes a table created by another runs after it, so apps can go in any order. Each app's migrations (the id before the first `.`) keep their order.
 
 #### `applied`
 

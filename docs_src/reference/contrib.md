@@ -23,7 +23,7 @@ A route that serves `GET pattern` with the Atom feed `build` creates for the req
 pub fn sitemap(pattern: String, build: Fn(Ctx) -> Result<Vec<sitemap::Url>, HttpError>, name: String = "") -> Route
 ```
 
-A route that serves `GET pattern` with a sitemap of the pages `build` lists. A page's `loc` can be a path on the site (`/blog/hello/`), which is made absolute (see `views::site_url`). If there are more pages than one sitemap holds (`web::sitemap::MAX_URLS`), they are split into parts at `pattern?section=N`, and `pattern` serves an index of the parts.
+A route that serves `GET pattern` with a sitemap of the pages `build` lists. A page's `loc` can be a path on the site (`/blog/hello/`), which the route makes absolute (see `views::site_url`). If there are more pages than one sitemap takes (`web::sitemap::MAX_URLS`), the route splits them into parts at `pattern?section=N`, and `pattern` serves an index of the parts.
 
 ### `named_pages`
 

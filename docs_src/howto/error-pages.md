@@ -28,7 +28,7 @@ An error page gets:
 |---|---|
 | `.status` | The status, such as `403` |
 | `.message` | What went wrong. For a 500 it is `internal server error` unless the site is in debug mode |
-| `.path` | The requested path |
+| `.path` | The request's path |
 | `.static` | The static files' prefix |
 
 An error page has no session, so its `.user` is empty, which `{{if .user}}`
@@ -56,5 +56,5 @@ template in debug mode too.
 | `Err(HttpError::bad_request(..))`, typed input that doesn't match | 400 |
 | Any other error, or a panic | 500 |
 
-A template that fails to render is logged, and the error is sent as plain
+Wings logs a template that fails to render and sends the error as plain
 text, so a broken error page never hides the error.

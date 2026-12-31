@@ -40,7 +40,7 @@ errors.
 | `wings_reverse` | Returns the URL of a named route |
 | `wings_settings` | Shows the settings in effect, with secrets redacted |
 | `wings_check` | Loads the settings, routes, database and templates, as `wings check` does |
-| `wings_templates` | Lists the templates and where each is found |
+| `wings_templates` | Lists the templates and the folder each comes from |
 | `wings_render` | Renders one template with JSON data |
 | `wings_request` | Serves one HTTP request in process and returns the status, headers and body |
 | `wings_migrations` | Lists applied and pending migrations |
@@ -63,9 +63,9 @@ urls::agent("blog/{id}", post_detail_any, name: "read-post", about: "Read one po
 
 `input: Some(agents::schema::<Body>())` describes a JSON body the tool takes.
 
-An app can also offer a typed tool with no route behind it. The input is
-decoded into `In` before `run` is called, and input of the wrong shape is
-refused with an error that names the field:
+An app can also offer a typed tool with no route behind it. Wings decodes
+the input into `In` before it calls `run`, and refuses input of the wrong
+shape with an error that names the field:
 
 ```gossamer
 pub struct Search {
@@ -93,7 +93,7 @@ beside the development tools, so an agent can call them while it builds them.
 
 ## Agents in Production
 
-A deployed site accepts agents only when you turn it on:
+A deployed site accepts agents only when you enable them:
 
 ```toml
 [agents]
@@ -110,7 +110,7 @@ API key that `wings::auth` issued to a user:
 wings agent-key ada laptop
 ```
 
-The key is printed once; the site stores only a digest of it. An agent sends
+The command prints the key once; the site stores only a digest of it. An agent sends
 it as `Authorization: Bearer <key>`, and views and tools read the key's user
 from `ctx.user()`. `auth::revoke_api_key` ends a key.
 

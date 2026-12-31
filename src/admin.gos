@@ -57,7 +57,7 @@ const NOTICE: String = "admin.notice"
 /// A row as the admin reads and writes it: each column's value, by name.
 pub type Record = Map<String, sql::Value>
 
-/// Checks a row before it is saved, the way the app would. Returns the
+/// Checks a row before the admin saves it, the way the app would. Returns the
 /// problems with each column by name, and with the whole row under `""`. An
 /// empty map means the row is valid.
 pub type Check = Fn(Ctx, Record) -> Map<String, String>
@@ -91,9 +91,9 @@ pub struct Display {
     pub list: Vec<String> = #[]
     /// Text columns to search; with none, the list has no search box.
     pub search: Vec<String> = #[]
-    /// Columns the list can be filtered by: yes or no for a `Bool`, a row of
-    /// the referenced table for a reference, a range for a number or a time,
-    /// and an exact value for anything else.
+    /// Columns that filter the list: yes or no for a `Bool`, a row of the
+    /// referenced table for a reference, a range for a number or a time, and
+    /// an exact value for anything else.
     pub filters: Vec<String> = #[]
     /// Columns shown in the form but not editable.
     pub readonly: Vec<String> = #[]
@@ -103,14 +103,14 @@ pub struct Display {
     /// (`"-published"`); newest first by default.
     pub ordering: String = ""
     pub per_page: i64 = 50
-    /// The app's checks on a row before it is saved, in addition to the
+    /// The app's checks on a row before the admin saves it, in addition to the
     /// admin's checks of each column's type and whether it is required.
     pub check: Option<Check> = None
     /// Actions staff can run on selected rows, in addition to deleting
     /// them.
     pub actions: Vec<Action> = #[]
-    /// The column holding the id of the `wings::auth` user who owns a row,
-    /// used by the `_own` permissions.
+    /// The column with the id of the `wings::auth` user who owns a row, which
+    /// the `_own` permissions use.
     pub owner: String = ""
     /// A per-row check, for access rules the permissions cannot express.
     pub row_access: Option<RowAccess> = None
@@ -133,8 +133,8 @@ pub struct Table {
     }
 }
 
-/// The tables that result from applying `migrations` in order. Raw SQL steps
-/// for a single driver (`Step::Raw`) are ignored.
+/// The tables that result from applying `migrations` in order. It ignores raw
+/// SQL steps for a single driver (`Step::Raw`).
 pub fn schema(migrations: Vec<Migration>) -> Vec<Table> {
     let mut tables: Vec<Table> = #[]
     for m in migrations {
@@ -282,7 +282,7 @@ const WORDS_DE: String = comptime { fs::read_to_string("locales/admin/de.toml").
 const WORDS_FR: String = comptime { fs::read_to_string("locales/admin/fr.toml").unwrap() }
 const WORDS_ES: String = comptime { fs::read_to_string("locales/admin/es.toml").unwrap() }
 
-/// The admin's text in each language it is translated into, English first.
+/// The admin's text in each of its languages, English first.
 pub fn words() -> Result<i18n::Catalogs<Words>, errors::Error> {
     i18n::catalogs::<Words>(#[("en", WORDS_EN), ("de", WORDS_DE), ("fr", WORDS_FR), ("es", WORDS_ES)], "en")
 }
@@ -302,8 +302,7 @@ struct Config {
 /// The admin site under `prefix`, showing the apps' tables except those in
 /// `hide`, each as its `Display` in `tables` describes. Also add
 /// `wings::auth::app()`, since the admin needs its users. The pages use each
-/// language in `[i18n] locales` that the admin is translated into, and
-/// English otherwise.
+/// language in `[i18n] locales` that the admin has, and English otherwise.
 pub fn app(prefix: String = "admin/", tables: Vec<Display> = #[], hide: Vec<String> = #[]) -> App {
     // The translations are built into the program, and a test reads every
     // language, so they always decode.

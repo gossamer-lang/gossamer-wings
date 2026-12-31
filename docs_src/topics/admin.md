@@ -28,9 +28,9 @@ The admin needs `wings::auth` for its users. Its pages are under `admin/`;
   confirm.
 - **A history** of each row: who changed what, and when.
 
-Errors, such as an empty required column, a duplicate unique value or a
-reference to a missing row, are shown on their field. Times are shown and
-entered in the user's [time zone](timezones.md).
+The form shows each error, such as an empty required column, a duplicate
+unique value or a reference to a missing row, on its field. It shows and
+reads times in the user's [time zone](timezones.md).
 
 ## Choosing What to Show
 
@@ -56,20 +56,20 @@ admin::app(tables: #[
 |---|---|
 | `table` | The table it describes |
 | `label` | The name pages show; the table's name otherwise |
-| `title` | The column used as a row's name in links, pickers and delete pages; the first text column otherwise |
+| `title` | The column that names a row in links, pickers and delete pages; the first text column otherwise |
 | `list` | The columns the list shows, in order; every column otherwise |
 | `search` | Text columns a search looks in, ignoring case; no search box if unset |
-| `filters` | Columns the list can be narrowed by: yes or no for a `Bool`, a row for a reference, a span for a number, dates for a `DateTime` (today, the past 7 days, this month, this year, or any range), an exact value otherwise |
-| `readonly` | Columns shown on the form but never changed through it |
+| `filters` | Columns that narrow the list: yes or no for a `Bool`, a row for a reference, a span for a number, dates for a `DateTime` (today, the past 7 days, this month, this year, or any range), an exact value otherwise |
+| `readonly` | Columns the form shows but never changes |
 | `hidden` | Columns the admin does not show |
-| `ordering` | The column the list is sorted by, `-` first for largest first; newest first otherwise |
+| `ordering` | The column that sorts the list, `-` first for largest first; newest first otherwise |
 | `per_page` | Rows a page of the list shows (50) |
-| `check` | The app's checks on a row before it is saved |
+| `check` | The app's checks on a row before the admin saves it |
 | `actions` | What staff can do to the rows they select |
 | `owner` | The column with the id of the user who owns a row |
 | `row_access` | A rule for each row and action, narrowing what the permissions allow |
 
-`hide: #["table"]` leaves tables out. Bookkeeping tables are hidden already
+`hide: #["table"]` leaves tables out. The admin already hides bookkeeping tables
 (migrations, sessions, sign-in tokens, failed sign-ins, upload parts, the
 admin log, and the memberships and grants the user and group pages edit); a
 `Display` for one shows it anyway.
@@ -102,7 +102,7 @@ fn post(ctx: Ctx, row: admin::Record) -> Map<String, String> {
 admin::Display { table: "blog_posts", check: Some(post) }
 ```
 
-A `Record` is the row as it would be saved, with each column's value by name.
+A `Record` is the row the admin is about to save, with each column's value by name.
 An empty map lets the save go ahead.
 
 ## Actions
@@ -125,7 +125,7 @@ admin::Display {
 }
 ```
 
-The action's message is shown above the list and recorded in the log. An
+The admin shows the action's message above the list and records it in the log. An
 action needs the table's `change` permission unless `permission` names
 another. A selection with a row the user may not act on gets a 403.
 
@@ -160,28 +160,28 @@ admin::Display { table: "blog_posts", row_access: Some(unlocked) }
 
 The admin shows `auth_users` and `auth_groups` with pages made for them:
 
-- a user is added with a password, which is hashed, and has a page to set a
-  new one; password hashes and API key digests are never shown;
+- adding a user takes a password, which the admin hashes, and a user's page
+  sets a new one; the admin never shows password hashes or API key digests;
 - a user's page has check boxes for their groups and permissions;
 - a group's page has check boxes for its permissions and members.
 
-The permissions listed are all those the admin and the site's routes use.
+The check boxes list every permission the admin and the site's routes use.
 
 ## Files
 
 A `Bytes` column takes a file upload on the form, and shows a download link.
-The file's type is detected from its content.
+The admin detects the file's type from its content.
 
 ## The Log
 
-Every change made in the admin is recorded in `admin_log`: who, when, which
+The admin records every change in `admin_log`: who, when, which
 row, and what changed. The index shows the latest changes, and each row has a
 history page.
 
 ## Languages
 
-The admin is translated into English, German, French and Spanish. It uses
-the ones `[i18n] locales` lists, chosen as for the rest of the site
+The admin comes in English, German, French and Spanish. It uses the ones
+`[i18n] locales` lists, picks one the way the rest of the site does
 ([Languages](i18n.md)), and falls back to English.
 
 ## Changing Its Look

@@ -13,12 +13,12 @@ pub const MIDDLEWARE: [String; 10] = [
     "request_id", "logger", "recoverer", "etag", "security_headers", "hsts", "cors", "no_store", "compress_gzip", "safe_defaults"
 ]
 
-/// `[server]`: where and how the site is served.
+/// `[server]`: where and how the site serves.
 #[derive(Debug, PartialEq)]
 pub struct Server {
     pub addr: String = "127.0.0.1:8000"
-    /// Development mode: templates are reloaded on every render, and error
-    /// pages show what failed.
+    /// Development mode: templates reload on every render, and error pages
+    /// show what failed.
     pub debug: bool = false
     /// The largest request body accepted, in bytes.
     pub max_body_bytes: i64 = 10_485_760
@@ -29,12 +29,13 @@ pub struct Server {
     /// How hard `compress_gzip` compresses, from 1 (least CPU per response) to
     /// 9 (smallest body).
     pub gzip_level: i64 = 6
-    /// Reverse proxies whose forwarded headers are trusted for the client's
-    /// address and the site's URL: addresses or prefixes (`"10.0.0.0/8"`).
+    /// Reverse proxies whose forwarded headers the site trusts for the
+    /// client's address and the site's URL: addresses or prefixes
+    /// (`"10.0.0.0/8"`).
     pub trusted_proxies: Vec<String> = #[]
     /// The site's address for links used outside the site: emailed links,
-    /// feeds, and sitemaps (`https://example.com`). If empty, it is taken from
-    /// each request.
+    /// feeds, and sitemaps (`https://example.com`). If empty, each request
+    /// supplies it.
     pub base_url: String = ""
 }
 
@@ -57,7 +58,7 @@ pub struct Secret {
 /// site. Off unless `addr` is set.
 #[derive(Debug, PartialEq)]
 pub struct Tls {
-    /// Where HTTPS is served: `0.0.0.0:8443`.
+    /// Where the site serves HTTPS: `0.0.0.0:8443`.
     pub addr: String = ""
     /// The certificate chain, a PEM file.
     pub cert: String = ""
@@ -65,7 +66,7 @@ pub struct Tls {
     pub key: String = ""
 }
 
-/// `[sessions]`: where sessions are stored, and their cookie.
+/// `[sessions]`: where sessions live, and their cookie.
 #[derive(Debug, PartialEq)]
 pub struct Sessions {
     /// `cookie` stores the whole session in a signed cookie. `database` stores
@@ -74,8 +75,8 @@ pub struct Sessions {
     pub store: String = "cookie"
     pub cookie: String = "wings_session"
     pub max_age_secs: i64 = 1_209_600
-    /// Send session and CSRF cookies over HTTPS only. In debug mode they are
-    /// sent over HTTP too, for a development server.
+    /// Send session and CSRF cookies over HTTPS only. In debug mode they go
+    /// over HTTP too, for a development server.
     pub secure: bool = true
 }
 
@@ -93,8 +94,8 @@ pub struct Csrf {
 /// the backends that recognise users.
 #[derive(Debug, PartialEq)]
 pub struct Auth {
-    /// Where a visitor who is not signed in is sent by a route that requires a
-    /// user.
+    /// Where a route that requires a user sends a visitor who is not signed
+    /// in.
     pub login_url: String = "/accounts/login/"
     /// Where to go after signing in when the request has no `next`.
     pub redirect_url: String = "/"
@@ -121,11 +122,12 @@ pub struct Jwt {
     /// The signing algorithms accepted. With `secret`, list `HS256`,
     /// `HS384`, or `HS512` instead.
     pub algorithms: Vec<String> = #["RS256", "RS384", "RS512", "ES256", "EdDSA"]
-    /// Where the issuer publishes its keys; if empty, read from the issuer's
-    /// OpenID configuration. Not used with `public_key` or `secret`.
+    /// Where the issuer publishes its keys; if empty, the site reads the
+    /// address from the issuer's OpenID configuration. Unused with
+    /// `public_key` or `secret`.
     pub jwks_url: String = ""
-    /// A PEM file with the one public key tokens are signed with, instead of
-    /// a key set.
+    /// A PEM file with the one public key that signs tokens, instead of a key
+    /// set.
     pub public_key: String = ""
     /// A shared secret for HS256 / HS384 / HS512 tokens, instead of public
     /// keys. Set it with `GOSWINGS_JWT_SECRET` rather than in the file.
@@ -150,7 +152,7 @@ pub struct OidcProvider {
     pub label: String = ""
     /// The preset to start from; "" uses the table's name when it is one.
     pub preset: String = ""
-    /// The OpenID Connect issuer, whose endpoints are discovered. Leave it
+    /// The OpenID Connect issuer, whose endpoints the site discovers. Leave it
     /// empty for a plain OAuth 2.0 provider and give the endpoints.
     pub issuer: String = ""
     pub client_id: String = ""
@@ -225,9 +227,9 @@ pub struct Cache {
     pub ttl_secs: i64 = 300
 }
 
-/// `[time]`: the time zone the site displays times in (see
-/// `wings::timezone`). Times are stored as absolute moments; the zone is only
-/// used to display and parse them.
+/// `[time]`: the time zone the site displays times in (see `wings::timezone`).
+/// The site stores times as absolute moments, and uses the zone only to
+/// display and parse them.
 #[derive(Debug, PartialEq)]
 pub struct Time {
     /// An IANA zone name (`Europe/Paris`) or `UTC`.
@@ -236,9 +238,9 @@ pub struct Time {
     pub cookie: String = "wings_timezone"
 }
 
-/// `[media]`: where uploaded files are stored, and the size limit for each
-/// kind (see `wings::media`). Requests are also limited by `[server]
-/// max_body_bytes`.
+/// `[media]`: where the site stores uploaded files, and the size limit for
+/// each kind (see `wings::media`). `[server] max_body_bytes` also limits
+/// requests.
 #[derive(Debug, PartialEq)]
 pub struct Media {
     /// `folder` stores files in `dir`; `database` stores them in a table.
@@ -288,8 +290,8 @@ pub struct Settings {
     pub media: Media = Media {}
     pub time: Time = Time {}
     pub cache: Cache = Cache {}
-    /// The whole document with environment overrides applied, from which an
-    /// app's section is read.
+    /// The whole document with environment overrides applied, which `section`
+    /// reads an app's section from.
     #[skip]
     pub raw: json::Value = json::Value::Null
 }

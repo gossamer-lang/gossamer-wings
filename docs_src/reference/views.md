@@ -21,7 +21,7 @@ An HTTP error status a view returns instead of a response; the site turns it int
 |---|---|
 | `status: i64` |  |
 | `message: String` | What went wrong, shown on the error page only in debug mode. |
-| `trace: String = ""` | The call stack where the error was raised, shown on the debug page; empty unless the site runs in debug mode. |
+| `trace: String = ""` | The call stack that raised the error, shown on the debug page; empty unless the site runs in debug mode. |
 
 | Method | Does |
 |---|---|
@@ -37,7 +37,7 @@ Implements: `From<errors::Error>`.
 pub struct Site
 ```
 
-What every request shares: the settings, the routes, the templates, the database pool, and the URL prefix for static files.
+What every request reads: the settings, the routes, the templates, the database pool, and the URL prefix for static files.
 
 | Field | Meaning |
 |---|---|
@@ -117,7 +117,7 @@ What a route's policy prepares for its view: the session, the CSRF token, and th
 pub struct Ctx
 ```
 
-One request's context, passed to its view along with the request. The site is built once and never changed afterwards, so every request shares it.
+One request's context, passed to its view along with the request. Wings builds the site once and never changes it afterwards, so every request reads the same one.
 
 | Field | Meaning |
 |---|---|
@@ -131,12 +131,12 @@ One request's context, passed to its view along with the request. The site is bu
 | `param(&self, name: String) -> Option<String>` | The capture `{name}` of the route's pattern. |
 | `param_int(&self, name: String) -> Option<i64>` | The capture `{name}` as an integer; `None` if it is missing or not an integer. |
 | `reverse(&self, name: String, args: [(String, String)] = []) -> Result<String, errors::Error>` | The URL of the route named `name`, with its captures filled from `args`. |
-| `db(&self) -> Result<crate::db::Db, errors::Error>` | A connection from the pool for this request; it returns to the pool when its last reference is dropped. |
+| `db(&self) -> Result<crate::db::Db, errors::Error>` | A connection from the pool for this request; it returns to the pool when nothing refers to it any longer. |
 | `static_url(&self, file: String) -> String` | The URL of the static file `file`, under the build's hashed prefix. |
 | `session(&self, key: String) -> Option<String>` | The session value stored under `key`. |
 | `set_session(&self, key: String, value: String) -> Result<(), errors::Error>` | Stores `value` in the session under `key`. |
 | `remove_session(&self, key: String) -> Result<(), errors::Error>` | Removes the session value stored under `key`. |
-| `end_session(&self) -> Result<(), errors::Error>` | Ends the session: its data is deleted and its cookie removed. |
+| `end_session(&self) -> Result<(), errors::Error>` | Ends the session: deletes its data and removes its cookie. |
 | `renew_session(&self) -> Result<(), errors::Error>` | Stores the session under a new id from now on, as signing in does. |
 | `csrf_token(&self) -> String` | The CSRF token a form sends back in `[csrf] field`; "" if the route's policy has no `csrf`. |
 | `user(&self) -> Option<User>` | The signed-in user, on a route whose policy has a session or login. |
@@ -166,7 +166,7 @@ Like `render`, with the `extra` values added to `data`'s fields.
 pub fn render_html<T>(ctx: Ctx, name: String, data: T, html: Vec<(String, String)>, extra: Vec<(String, json::Value)> = #[]) -> Result<http::Response, HttpError>
 ```
 
-Like `render`, but each value in `html` is inserted without escaping. Use it for HTML the site produced or sanitized itself, such as rendered Markdown; anything a visitor wrote belongs in `data`, which is escaped. A template may use these values only between tags, not inside one. `extra` works as in `render_with`.
+Like `render`, but inserts each value in `html` without escaping. Use it for HTML the site produced or sanitized itself, such as rendered Markdown; anything a visitor wrote belongs in `data`, which the template escapes. A template may use these values only between tags, not inside one. `extra` works as in `render_with`.
 
 ### `html_response`
 
@@ -206,7 +206,7 @@ pub fn text(status: i64, body: String) -> Result<http::Response, HttpError>
 pub fn error_page(site: Frozen<Site>, r: http::Request, err: HttpError) -> http::Response
 ```
 
-The error page for `err` in response to `r`: the template `errors/<status>.html` if the site has one, plain text otherwise. The message is shown only in debug mode, so error details never reach visitors of a live site. In debug mode, a server error or a 404 shows the debug page.
+The error page for `err` in response to `r`: the template `errors/<status>.html` if the site has one, plain text otherwise. The message shows only in debug mode, so error details never reach visitors of a live site. In debug mode, a server error or a 404 shows the debug page.
 
 ### `site_url`
 
@@ -214,7 +214,7 @@ The error page for `err` in response to `r`: the template `errors/<status>.html`
 pub fn site_url(ctx: Ctx, r: http::Request) -> String
 ```
 
-The site's address, for links used outside the site: `[server] base_url`, or the scheme and host `r` was sent to (through the proxies in `[server] trusted_proxies`). It has no trailing `/`.
+The site's address, for links used outside the site: `[server] base_url`, or the scheme and host of `r` (through the proxies in `[server] trusted_proxies`). It has no trailing `/`.
 
 ### `absolute`
 
@@ -222,7 +222,7 @@ The site's address, for links used outside the site: `[server] base_url`, or the
 pub fn absolute(ctx: Ctx, r: http::Request, path: String) -> String
 ```
 
-`path` on this site as an absolute URL (see `site_url`); an absolute URL is returned unchanged.
+`path` on this site as an absolute URL (see `site_url`); an absolute URL comes back unchanged.
 
 ### `is_local_path`
 

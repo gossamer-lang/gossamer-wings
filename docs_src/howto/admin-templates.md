@@ -6,8 +6,8 @@ description: Override the Gossamer Wings admin site's templates from your projec
 # Change the Admin's Look
 
 The admin's pages use templates that ship with Wings. To replace one, put a
-template with the same name in the project's `templates` folder, which is
-searched before the admin's.
+template with the same name in the project's `templates` folder, which Wings
+searches before the admin's.
 
 | Template | Page |
 |---|---|

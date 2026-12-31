@@ -75,7 +75,7 @@ let found = auth::find_user(&mut db, "ada@example.com")?
 let checked = auth::authenticate(&mut db, "ada", "correct horse battery")?
 ```
 
-Passwords are stored as Argon2id hashes. Creating a user with a taken
+Wings stores passwords as Argon2id hashes. Creating a user with a taken
 username is an error. A user can be:
 
 - **active** (`is_active`): only an active user can sign in;
@@ -97,7 +97,7 @@ auth::add_to_group(&mut db, user_id, editors)?
 let held = auth::permissions_of(&mut db, user_id)?
 ```
 
-`user.has_perm(name)` checks one. Admin permissions are named
+`user.has_perm(name)` checks one. The admin's permissions follow
 `admin.<table>.<action>` ([The admin site](admin.md)). In the admin, a user's
 page has checkboxes for their groups and permissions, and a group's page for
 its permissions and members.
@@ -116,12 +116,12 @@ sessions directly.
 
 ## Throttling
 
-Failed sign-ins are limited per ten minutes: five per address and name,
+Wings limits failed sign-ins per ten minutes: five per address and name,
 twenty per address, and fifty per name. Past a limit the sign-in page returns
-429 until the window passes. The counts are stored in the database, so they
+429 until the window passes. The database stores the counts, so they
 apply on every server.
 
-Password reset mails are limited to five per address and three per email in
+Wings limits password reset mails to five per address and three per email in
 the same window. Past that, the reset page looks the same but sends nothing.
 
 ## Two-Factor Sign-In
@@ -140,7 +140,7 @@ the password:
 Each app code works only once. Three wrong codes end a sign-in attempt, and
 ten in ten minutes block further tries until the window passes.
 
-App secrets are encrypted with a key derived from `[secret] key`, so a copy
+Wings encrypts app secrets with a key it derives from `[secret] key`, so a copy
 of the database alone can't generate codes. This also means changing
 `[secret] key` turns off every app: users sign in with a recovery code and
 set it up again. Apps show the site's host as its name; set
@@ -152,12 +152,12 @@ The second factor also applies after signing in with another site.
 
 `accounts/password/reset/` mails a link that works once, for
 `[auth] reset_ttl_secs` (an hour). The page looks the same whether or not the
-address has an account, so it can't be used to find users. Set
+address has an account, so nobody can use it to find users. Set
 `[server] base_url` so mailed links use the site's real address.
 
 Choosing the new password signs the user in, ends their other sessions and
-their other reset links. A user with an authenticator app is asked for its
-code first.
+their other reset links. The page asks a user with an authenticator app for
+its code first.
 
 ## Signing In with Another Site
 
@@ -202,7 +202,7 @@ user:
   the provider verified it (GitHub emails never count as verified);
 - otherwise, with `create_users = true` (the default), a new user with no
   password, named after the provider's username or email;
-- otherwise the sign-in is refused.
+- otherwise Wings refuses the sign-in.
 
 `identity::link(&mut db, user_id, issuer, subject)` links an account from
 code.
@@ -238,7 +238,7 @@ let key = auth::create_api_key(&mut db, user_id, "laptop")?
 auth::revoke_api_key(&mut db, key)?
 ```
 
-The key is shown once; only its digest is stored. Send it as
+Wings shows the key once and stores only its digest. Send it as
 `Authorization: Bearer <key>` to a `bearer_required` route or to the
 [agent endpoint](../agents.md).
 
@@ -278,7 +278,7 @@ cookies, so signing out and changing a password take effect at once.
 ## Backends
 
 A backend recognises users. `[auth] backends` lists the ones in use, in
-the order they are tried:
+the order Wings tries them:
 
 | Backend | Recognises |
 |---|---|
@@ -320,18 +320,18 @@ Listing a name no app offers stops the site at startup.
 | Key | Default | Meaning |
 |---|---|---|
 | `[auth] login_url` | `"/accounts/login/"` | Where a route that requires a user sends a visitor |
-| `[auth] redirect_url` | `"/"` | Where signing in leads when no `next` is given |
+| `[auth] redirect_url` | `"/"` | Where signing in leads when the form has no `next` |
 | `[auth] reset_ttl_secs` | `3600` | How long a reset link works |
 | `[auth] password_min_len` | `10` | The fewest characters a password may have |
-| `[auth] backends` | `["password", "api_key"]` | The backends in use, in the order tried |
+| `[auth] backends` | `["password", "api_key"]` | The backends in use, in the order Wings tries them |
 | `[auth] totp_issuer` | `""` | The site's name in authenticator apps; the host when empty |
 | `[jwt] issuer` | `""` | The `iss` a token must carry |
 | `[jwt] audiences` | `[]` | A token's `aud` must contain one of these |
-| `[jwt] algorithms` | RS256, RS384, RS512, ES256, EdDSA | The signing algorithms accepted |
-| `[jwt] jwks_url` | `""` | The issuer's key set; read from its OpenID configuration when empty |
-| `[jwt] public_key` | `""` | A PEM file with the one key tokens are signed with |
+| `[jwt] algorithms` | RS256, RS384, RS512, ES256, EdDSA | The signing algorithms a token may use |
+| `[jwt] jwks_url` | `""` | The issuer's key set; when empty, Wings reads it from the issuer's OpenID configuration |
+| `[jwt] public_key` | `""` | A PEM file with the one key that signs tokens |
 | `[jwt] secret` | `""` | The shared secret for HS256, HS384 and HS512 tokens |
-| `[jwt] leeway_secs` | `60` | Clock difference allowed on `exp` and `nbf` |
+| `[jwt] leeway_secs` | `60` | The clock difference Wings allows on `exp` and `nbf` |
 | `[jwt] create_users` | `false` | Make a user for a subject the site has not seen |
 | `[jwt] link_by_email` | `false` | Link a new subject to the user with its verified email |
 | `[oidc.<name>] ...` | | One provider; see [Settings](../reference/settings.md) |
