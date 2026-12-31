@@ -3,9 +3,10 @@
 [![Test](https://github.com/gossamer-lang/gossamer-wings/actions/workflows/test.yml/badge.svg)](https://github.com/gossamer-lang/gossamer-wings/actions/workflows/test.yml)
 [![Docs](https://github.com/gossamer-lang/gossamer-wings/actions/workflows/docs.yml/badge.svg)](https://gossamer-lang.github.io/gossamer-wings/)
 
-A full-stack web framework for Gossamer: routing, typed views, templates, static files,
-migrations, an embedded database, users and an admin site. A site builds to one native
-binary.
+A high-performance, batteries-included full-stack web framework for Gossamer, with a focus
+on correctness and development speed. Routing, typed views, templates, static files,
+migrations, an embedded database, users and an admin site are built in. A site builds to
+one native binary.
 
 [Documentation](https://gossamer-lang.github.io/gossamer-wings/): tutorial, guides and
 reference.

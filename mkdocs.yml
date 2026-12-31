@@ -1,6 +1,6 @@
 site_name: Gossamer Wings
 site_url: https://gossamer-lang.github.io/gossamer-wings/
-site_description: A full-stack web framework for Gossamer, with settings, routes, views, templates, static files, migrations and tools for coding agents.
+site_description: A high-performance, batteries-included full-stack web framework for Gossamer, with a focus on correctness and development speed. It has settings, routes, views, templates, static files, migrations and tools for coding agents.
 site_author: Dan Pozmanter
 repo_url: https://github.com/gossamer-lang/gossamer-wings
 repo_name: gossamer-lang/gossamer-wings

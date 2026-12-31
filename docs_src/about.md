@@ -1,12 +1,13 @@
 ---
 title: About
-description: Gossamer Wings is a full-stack web framework for Gossamer. Apache 2.0 licensed.
+description: Gossamer Wings is a high-performance, batteries-included full-stack web framework for Gossamer, with a focus on correctness and development speed. Apache 2.0 licensed.
 ---
 
 # About
 
-Gossamer Wings is a full-stack web framework for
-[Gossamer](https://github.com/gossamer-lang/gossamer). A Wings site is one
+Gossamer Wings is a high-performance, batteries-included full-stack web framework for
+[Gossamer](https://github.com/gossamer-lang/gossamer), with a focus on correctness and
+development speed. A Wings site is one
 Gossamer program. It serves the pages, runs the migrations and serves the
 development tools. In production it's one native
 binary with no runtime to install.
