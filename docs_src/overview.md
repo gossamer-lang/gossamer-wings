@@ -5,14 +5,13 @@ description: A quick look at what a Gossamer Wings site is made of - tables, que
 
 # Wings at a Glance
 
-Wings builds database-backed websites in [Gossamer](https://github.com/gossamer-lang/gossamer).
-This page shows the main parts of a site in a few lines each. The
-[tutorial](tutorial/index.md) builds a site step by step, and the
+The main parts of a Wings site, a few lines each. The
+[tutorial](tutorial/index.md) builds one step by step, and the
 [topic guides](topics/index.md) cover each part in full.
 
 ## Declare Your Tables
 
-Migrations declare the tables. The same migration runs on terndb (the
+The same migration runs on terndb (the
 embedded database) and on PostgreSQL:
 
 ```gossamer
@@ -34,8 +33,8 @@ Migration {
 
 ## Query It
 
-Rows decode into structs, matching fields to columns by name. The query
-builder binds every value as an argument, so user input never becomes SQL:
+Rows decode into structs by column name. The query builder binds every value,
+so user input never becomes SQL:
 
 ```gossamer
 #[derive(Default)]
@@ -53,8 +52,7 @@ let id = sqlx::insert(&mut db, query::insert("blog_posts").set("title", "Hello")
 
 ## Map URLs to Views
 
-Each app lists its routes. A route has a pattern, a view, and a name the site
-builds its URL from:
+A route has a pattern, a view, and a name:
 
 ```gossamer
 pub fn urls() -> Vec<urls::Route> {
@@ -84,8 +82,7 @@ fn detail(r: http::Request, input: PostId, ctx: Ctx) -> Result<http::Response, H
 
 ## Design Templates
 
-Templates use Go template syntax, escape values for where they appear, and can
-extend a base page:
+Go template syntax, escaped by context, with base pages:
 
 ```html
 {{/* extends "base.html" */}}
@@ -100,8 +97,8 @@ extend a base page:
 
 ## Get an Admin Site
 
-Add the admin app and staff can browse and edit every table, with search,
-filters, actions, history and permissions:
+Staff browse and edit every table, with search, filters, actions, history and
+permissions:
 
 ```gossamer
 wings::main(#[pages::app(), auth::app(), blog::app(), admin::app()])
@@ -109,7 +106,7 @@ wings::main(#[pages::app(), auth::app(), blog::app(), admin::app()])
 
 ## Also Included
 
-Wings also has users and permissions, sessions, CSRF protection, forms with
+Users and permissions, sessions, CSRF protection, forms with
 validation, mail, uploads, a cache, translations, time zones, pagination, feeds,
 sitemaps, OpenAPI documents, WebSockets, a test client, and tools for coding
 agents. A site builds into one native program.

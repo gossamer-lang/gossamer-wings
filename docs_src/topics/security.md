@@ -5,8 +5,7 @@ description: What Gossamer Wings does to keep a site safe - escaping, bound quer
 
 # Security
 
-Wings makes the safe way the default. This page lists what Wings does for you,
-and what each site still has to decide.
+What Wings does for you, and what each site still has to decide.
 
 ## Cross-Site Scripting
 

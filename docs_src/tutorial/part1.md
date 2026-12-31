@@ -7,8 +7,6 @@ description: Create a Gossamer Wings project, run the development server, add an
 
 ## Create a Project
 
-From the folder where you keep your code:
-
 ```sh
 wings new mysite
 cd mysite
@@ -33,7 +31,7 @@ mysite/
   .gitignore
 ```
 
-`src/main.gos` is the whole program:
+`src/main.gos`:
 
 ```gossamer
 use {pages, wings}
@@ -56,9 +54,8 @@ wings run
 wings: serving on http://127.0.0.1:8000/
 ```
 
-Open <http://127.0.0.1:8000/> and you will see the pages app's index page.
-`wings run` builds the project and serves it. Stop it with Ctrl-C, and run it
-again after you change the code.
+Open <http://127.0.0.1:8000/> for the pages app's index page. Stop the server
+with Ctrl-C, and run it again after you change the code.
 
 `settings.toml` starts in development mode, with `debug = true`. In
 development mode Wings reads templates again on every request, and a failure
@@ -89,7 +86,7 @@ fn main() {
 }
 ```
 
-Open `src/blog/mod.gos`. An app is a plain value:
+`src/blog/mod.gos`:
 
 ```gossamer
 use {sqlx::migrate::Migration, wings}
@@ -145,8 +142,8 @@ Run the site and open <http://127.0.0.1:8000/blog/>.
 
 ## Link the Pages
 
-The home page should link to the blog. Open `src/pages/views.gos` and give the
-page the blog's URL, built from the route's name:
+In `src/pages/views.gos`, give the home page the blog's URL, built from the
+route's name:
 
 ```gossamer
 use {std::http, blog, wings::urls, wings::views::{Ctx, HttpError, render}}

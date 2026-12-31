@@ -5,8 +5,7 @@ description: Gossamer Wings users - sign-in pages, requiring a user or a permiss
 
 # Users and Permissions
 
-`wings::auth` manages users, groups and permissions, and adds the pages to sign
-in and out. Add it to the apps:
+`wings::auth` adds users, groups, permissions and the sign-in pages:
 
 ```gossamer
 wings::main(#[auth::app(), blog::app()])
@@ -40,7 +39,7 @@ this site, and otherwise to `[auth] redirect_url`.
 
 ## Requiring a User
 
-`login_required()` makes a route require a signed-in user, and
+`login_required()` requires a signed-in user, and
 `login_required(permission: ...)` a permission:
 
 ```gossamer
@@ -209,8 +208,7 @@ code.
 
 ## Bearer Tokens
 
-Routes for programs rather than browsers take a token in
-`Authorization: Bearer <token>`:
+API routes take a token in `Authorization: Bearer <token>`:
 
 ```gossamer
 urls::get("api/notes/", list_notes, policy: bearer_required())
@@ -227,7 +225,7 @@ Two backends read tokens: `api_key` (on by default) and `jwt`.
 
 ## API Keys
 
-Programs and agents can use API keys:
+For programs and agents:
 
 ```sh
 wings agent-key ada laptop

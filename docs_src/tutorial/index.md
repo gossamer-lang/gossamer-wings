@@ -9,10 +9,10 @@ This tutorial builds a small blog. Visitors read posts and leave comments.
 Staff write and publish posts in the admin site. The finished site is one
 native program with its tests.
 
-It assumes you know a little Gossamer. The
+You need a little Gossamer (the
 [language's skill card](https://github.com/gossamer-lang/gossamer/blob/main/SKILL.md)
-covers what you need. You will need the `wings` command and the Gossamer
-toolchain ([Installation](../installation.md)). Check both:
+covers it), the `wings` command and the Gossamer toolchain
+([Installation](../installation.md)):
 
 ```sh
 wings --version

@@ -5,7 +5,7 @@ description: Gossamer Wings sets up new projects for coding agents. Agents can c
 
 # Agents
 
-Wings works as well with a coding agent as it does in an editor. Agents get
+Agents get
 development tools for building your site, and your site can offer tools to
 agents.
 
@@ -54,8 +54,7 @@ production site never exposes them.
 
 ## A Site's Tools
 
-A route can serve agents as well as browsers. `urls::agent` turns a view into
-an MCP tool. Agents call it as a tool; it isn't reachable over HTTP:
+`urls::agent` turns a view into an MCP tool, not reachable over HTTP:
 
 ```gossamer
 urls::agent("blog/{id}", post_detail_any, name: "read-post", about: "Read one post by id")
@@ -63,9 +62,8 @@ urls::agent("blog/{id}", post_detail_any, name: "read-post", about: "Read one po
 
 `input: Some(agents::schema::<Body>())` describes a JSON body the tool takes.
 
-An app can also offer a typed tool with no route behind it. Wings decodes
-the input into `In` before it calls `run`, and refuses input of the wrong
-shape with an error that names the field:
+A typed tool with no route. Input of the wrong shape gets an error that names
+the field:
 
 ```gossamer
 pub struct Search {
@@ -93,7 +91,7 @@ beside the development tools, so an agent can call them while it builds them.
 
 ## Agents in Production
 
-A deployed site accepts agents only when you enable them:
+Off by default:
 
 ```toml
 [agents]
@@ -102,9 +100,8 @@ url = "/agents/mcp"        # the default
 calls_per_minute = 60      # per key or token subject; past it the response is 429
 ```
 
-The endpoint serves MCP over Streamable HTTP and serves the site's agent
-routes and app tools, never the development tools. Each request carries an
-API key that `wings::auth` issued to a user:
+The endpoint serves the site's agent routes and app tools over Streamable
+HTTP, never the development tools. Each request carries a user's API key:
 
 ```sh
 wings agent-key ada laptop

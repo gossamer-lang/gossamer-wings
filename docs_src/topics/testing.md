@@ -98,7 +98,7 @@ whose names match.
 
 ## Testing Views Directly
 
-A view is a function. `c.ctx()` gives it a context:
+`c.ctx()` gives a view a context:
 
 ```gossamer
 let ctx = c.ctx()

@@ -5,9 +5,9 @@ description: The Gossamer Wings admin site - tables read from migrations, lists 
 
 # The Admin Site
 
-The admin lets staff browse and edit the site's tables. It reads column
-types, required columns and references from the apps' migrations, so tables
-show up with no extra code.
+Staff browse and edit the site's tables. The admin reads column types,
+required columns and references from the migrations, so tables need no extra
+code.
 
 ```gossamer
 wings::main(#[auth::app(), blog::app(), admin::app()])

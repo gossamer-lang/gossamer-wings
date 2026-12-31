@@ -5,8 +5,7 @@ description: Build a Gossamer Wings site for a server, set its secret key and ad
 
 # Part 8: Shipping
 
-The site runs on your machine in development mode. On a server it runs as a
-native program with development mode off.
+On a server the site runs as a native program with development mode off.
 
 ## Before You Build
 
@@ -108,5 +107,4 @@ once you set `[agents] enabled = true`, each with an API key from
 
 ## Done
 
-That's the whole blog: tables, pages, a form, tests, styles, an admin and a
-build. [What next](next.md) suggests where to go from here.
+[What next](next.md) suggests where to go from here.

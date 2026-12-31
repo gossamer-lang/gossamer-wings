@@ -59,7 +59,7 @@ agent working on the site can call `search-posts` while it builds the site.
 
 ## 4. Turn On the Endpoint
 
-A live site accepts agents only when you enable them:
+Off by default:
 
 ```toml
 [agents]

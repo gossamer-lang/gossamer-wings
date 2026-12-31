@@ -5,8 +5,7 @@ description: Test a Gossamer Wings site with its test client - a fresh database 
 
 # Part 5: Tests
 
-Clicking through the blog after each change gets slow, and misses things.
-Tests send the same requests and check the responses every time.
+Tests send the blog's requests and check the responses.
 
 ## The Test Client
 

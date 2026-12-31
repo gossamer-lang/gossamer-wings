@@ -25,7 +25,7 @@ required: a project is any Gossamer program that calls `wings::main`.
 
 ## The Program
 
-`src/main.gos` lists the apps and calls `wings::main` with them:
+`src/main.gos`:
 
 ```gossamer
 use {blog, pages, wings, wings::{admin, auth}}

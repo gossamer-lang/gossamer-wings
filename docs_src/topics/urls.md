@@ -5,7 +5,7 @@ description: Route patterns, captures, route names and reverse, typed input fill
 
 # URLs and Routing
 
-Each app lists its routes. A route binds a pattern and a method to a view,
+A route binds a pattern and a method to a view,
 and may have a name, a policy and a description:
 
 ```gossamer
