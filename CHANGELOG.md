@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 - Deeper MCP support
+
+- Apps offer agents resources: `agents::resource("blog://posts/{id}", ...)` runs a function when an agent reads the URI, and returns text or bytes. `resource_with` takes the URI's captures as a struct.
+- Apps offer prompts: `agents::prompt::<In>(name, about, write)`, with the fields of `In` as its arguments.
+- `/agents/mcp` and `wings mcp` serve both, and the current MCP version, `2026-07-28`.
+- `/agents/mcp` keeps no sessions, so a site on several servers needs no sticky routing for agents.
+- `/agents/mcp` refuses requests from other sites' web pages. `[csrf] trusted_origins` lists the ones to accept.
+- Fixed: an agent route follows the `login` and `max_body_bytes` policy of its group. Under `include("blog/", routes, policy: login_required("blog.publish"))`, any API key could call the group's agent routes; a user without the permission now gets a 403.
+- Fixed: with `[csrf] trusted_origins` set, forms on the site itself got a 403.
+- Requires Gossamer 0.94.12.
+
 ## 0.2.3 - Less work for each request
 
 - Routes with captures (`posts/{id}`) cost less to find: Wings now checks the routes without captures once per request, not twice.

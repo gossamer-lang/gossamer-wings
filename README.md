@@ -13,7 +13,7 @@ reference.
 
 ## Install
 
-Needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.94.3 or newer.
+Needs the [Gossamer toolchain](https://github.com/gossamer-lang/gossamer) 0.94.12 or newer.
 
 Linux, macOS and FreeBSD:
 
@@ -85,7 +85,8 @@ here.
   `[server] debug = true`.
 
 `urls::agent(pattern, view, name, about)` turns a view into an MCP tool. An app's `tools`
-list adds typed tools with no route.
+list adds typed tools with no route, `resources` documents agents read by URI, and `prompts`
+messages people start from.
 
 ## Development
 

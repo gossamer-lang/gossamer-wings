@@ -104,7 +104,7 @@ nav:
       - Serve HTTPS: howto/https.md
       - Run behind a proxy: howto/proxy.md
       - Keep sessions in the database: howto/database-sessions.md
-      - Offer a tool to agents: howto/agent-tool.md
+      - Offer tools and resources to agents: howto/agent-tool.md
   - Reference:
       - reference/index.md
       - Commands: reference/commands.md

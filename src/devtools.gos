@@ -1,10 +1,12 @@
 // The development tools `wings mcp` offers an agent: the project's routes,
 // settings, templates, and database contents, and in-process requests. The
 // `wings` command runs them through the project's program (`mcp-list`,
-// `mcp-call TOOL`), so each result reflects the files on disk.
+// `mcp-call TOOL`), so each result reflects the files on disk. It reaches the
+// site's resources and prompts the same way (`mcp-resources`, `mcp-read URI`,
+// `mcp-prompts`, `mcp-prompt NAME`).
 use {
     std::{errors, http, io, strings}
-    std::encoding::json
+    std::encoding::{base64, json}
     std::database::sql
     sqlx
     sqlx::migrate
@@ -21,6 +23,26 @@ pub const PREFIX: String = "wings_"
 /// routes and app tools. Refused unless `[server] debug = true`, so a live
 /// site's settings are never exposed.
 pub fn tools(settings: Settings, apps: Vec<App>) -> Result<Vec<mcp::Tool>, errors::Error> {
+    let s, pool_error = open_site(settings, apps)?
+    let statics = static_dirs(settings, apps)
+    let mut out = builtin().map(|t| {
+        let name = t.name.substring(PREFIX.byte_len(), t.name.byte_len())
+        mcp::Tool {
+            name: t.name
+            description: t.description
+            input_schema: t.input_schema
+            run: |args| match run(name, args, s, settings, apps, statics, pool_error).and_then(|v| Ok((json::encode(v)?, v))) {
+                Ok((text, v)) => mcp::ToolResult { text, structured: Some(v) }
+                Err(e) => mcp::ToolResult { text: f"{e}", is_error: true }
+            }
+        }
+    })
+    out.extend(agents::mcp_tools(s))
+    Ok(out)
+}
+
+// The site, with its database if it opens, and why it did not ("" if it did).
+fn open_site(settings: Settings, apps: Vec<App>) -> Result<(Site, String), errors::Error> {
     if !settings.server.debug {
         return Err(errors::new("the development tools need [server] debug = true in settings.toml"))
     }
@@ -38,21 +60,7 @@ pub fn tools(settings: Settings, apps: Vec<App>) -> Result<Vec<mcp::Tool>, error
             Err(e) => f"{e}"
         }
     }
-    let statics = static_dirs(settings, apps)
-    let mut out = builtin().map(|t| {
-        let name = t.name.substring(PREFIX.byte_len(), t.name.byte_len())
-        mcp::Tool {
-            name: t.name
-            description: t.description
-            input_schema: t.input_schema
-            run: |args| match run(name, args, s, settings, apps, statics, pool_error) {
-                Ok(v) => mcp::ToolResult { text: json::encode(v).unwrap_or(""), structured: Some(v) }
-                Err(e) => mcp::ToolResult { text: f"{e}", is_error: true }
-            }
-        }
-    })
-    out.extend(agents::mcp_tools(s))
-    Ok(out)
+    Ok((s, pool_error))
 }
 
 /// Prints every tool as JSON (`{name, description, inputSchema}` each) for
@@ -67,6 +75,14 @@ pub fn print_list(settings: Settings, apps: Vec<App>) -> Result<(), errors::Erro
     Ok(())
 }
 
+/// What `mcp-call` prints: a tool's result.
+#[rename_all("camelCase")]
+pub struct CallAnswer {
+    pub text: String
+    pub structured: Option<json::Value> = None
+    pub is_error: bool
+}
+
 /// Runs the tool `name` with the JSON arguments on stdin and prints its
 /// result as `{text, structured, isError}`.
 pub fn call_from_stdin(settings: Settings, apps: Vec<App>, name: String) -> Result<(), errors::Error> {
@@ -77,11 +93,67 @@ pub fn call_from_stdin(settings: Settings, apps: Vec<App>, name: String) -> Resu
         return Err(errors::new(f"no tool is named {name}"))
     }
     let result = (t.run)(args)
-    println(json::encode(object(#[
-        ("text", json::Value::String(result.text))
-        ("structured", result.structured.unwrap_or(json::Value::Null))
-        ("isError", json::Value::Bool(result.is_error))
-    ]))?)
+    println(json::encode(CallAnswer { text: result.text, structured: result.structured, is_error: result.is_error })?)
+    Ok(())
+}
+
+/// What `mcp-read` prints: the contents as text or in base64, or why there are
+/// none.
+pub enum ReadAnswer {
+    Text { mime_type: String, text: String }
+    Binary { mime_type: String, base64: String }
+    Refused(mcp::Refusal)
+}
+
+/// What `mcp-prompt` prints: the messages, or why there are none.
+pub enum PromptAnswer {
+    Messages(Vec<mcp::Message>)
+    Refused(mcp::Refusal)
+}
+
+/// Prints the site's resources as JSON.
+pub fn print_resources(settings: Settings, apps: Vec<App>) -> Result<(), errors::Error> {
+    let s, _ = open_site(settings, apps)?
+    println(json::encode(agents::mcp_resources(s).map(|r| r.listed()))?)
+    Ok(())
+}
+
+/// Reads the site's resource at `uri` and prints a `ReadAnswer`.
+pub fn print_resource(settings: Settings, apps: Vec<App>, uri: String) -> Result<(), errors::Error> {
+    let s, _ = open_site(settings, apps)?
+    let server = mcp::Server { name: "wings", version: crate::VERSION, resources: agents::mcp_resources(s) }
+    let result = match server.find(uri) {
+        None => ReadAnswer::Refused(mcp::Refusal::NotFound)
+        Some((r, captures)) => match (r.read)(captures) {
+            Ok(mcp::Contents::Text(text)) => ReadAnswer::Text { mime_type: r.mime_type, text }
+            Ok(mcp::Contents::Binary(bytes)) => ReadAnswer::Binary { mime_type: r.mime_type, base64: base64::encode(bytes) }
+            Err(why) => ReadAnswer::Refused(why)
+        }
+    }
+    println(json::encode(result)?)
+    Ok(())
+}
+
+/// Prints the site's prompts as JSON.
+pub fn print_prompts(settings: Settings, apps: Vec<App>) -> Result<(), errors::Error> {
+    let s, _ = open_site(settings, apps)?
+    println(json::encode(agents::mcp_prompts(s).map(|p| p.listed()))?)
+    Ok(())
+}
+
+/// Fills in the prompt `name` with the arguments on stdin, a JSON array of
+/// `[name, text]` pairs, and prints a `PromptAnswer`.
+pub fn prompt_from_stdin(settings: Settings, apps: Vec<App>, name: String) -> Result<(), errors::Error> {
+    let args = json::decode::<Vec<(String, String)>>(io::stdin().read_to_string())?
+    let s, _ = open_site(settings, apps)?
+    let result = match agents::mcp_prompts(s).iter().find(|p| p.name == name) {
+        None => PromptAnswer::Refused(mcp::Refusal::NotFound)
+        Some(p) => match (p.get)(args) {
+            Ok(messages) => PromptAnswer::Messages(messages)
+            Err(why) => PromptAnswer::Refused(why)
+        }
+    }
+    println(json::encode(result)?)
     Ok(())
 }
 

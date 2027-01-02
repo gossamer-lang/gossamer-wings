@@ -25,7 +25,7 @@ use {
 }
 
 /// The version of Wings.
-pub const VERSION: String = "0.2.3"
+pub const VERSION: String = "0.3.0"
 
 /// The Wings skill card (`src/SKILL.md`), which the Wings build embeds and
 /// `wings mcp` serves as `wings://skill-card`. A missing card fails the build.
@@ -46,6 +46,10 @@ pub struct App {
     pub folders: Vec<String> = #[]
     /// Tools the app offers agents, in addition to its `agent` routes.
     pub tools: Vec<agents::Tool> = #[]
+    /// Documents the app offers agents, each at a URI.
+    pub resources: Vec<agents::Resource> = #[]
+    /// Prompts the app offers the people who use agents.
+    pub prompts: Vec<agents::Prompt> = #[]
     /// Templates the app includes, as `(name, text)`, which the site uses
     /// unless the project has a template of the same name.
     pub default_templates: Vec<(String, String)> = #[]
@@ -68,9 +72,10 @@ pub struct Command {
 
 /// The built-in commands of `wings` and the project's program, which no app
 /// command may use.
-pub const BUILT_IN_COMMANDS: [String; 17] = [
+pub const BUILT_IN_COMMANDS: [String; 21] = [
     "new", "startapp", "run", "migrate", "routes", "check", "createsuperuser", "agent-key", "build", "mcp"
-    "version", "help", "commands", "folders", "mcp-list", "mcp-call", "clearcache"
+    "version", "help", "commands", "folders", "mcp-list", "mcp-call", "mcp-resources", "mcp-read"
+    "mcp-prompts", "mcp-prompt", "clearcache"
 ]
 
 /// Every command the `apps` add, in app order. A name that is not a plain
@@ -122,6 +127,8 @@ pub fn site_without_database(settings: Settings, apps: Vec<App>) -> Result<Site,
     let mut routes: Vec<Route> = #[]
     let mut template_dirs: Vec<String> = #[]
     let mut tools: Vec<agents::Tool> = #[]
+    let mut resources: Vec<agents::Resource> = #[]
+    let mut prompts: Vec<agents::Prompt> = #[]
     let mut migrations: Vec<Migration> = #[]
     for app in apps {
         migrations.extend(app.migrations)
@@ -131,13 +138,15 @@ pub fn site_without_database(settings: Settings, apps: Vec<App>) -> Result<Site,
             owned
         }))
         tools.extend(app.tools)
+        resources.extend(app.resources)
+        prompts.extend(app.prompts)
         if app.templates != "" { template_dirs.push(app.templates) }
     }
     template_dirs.extend(settings.templates.dirs)
     let hash = statics::content_hash(static_dirs(settings, apps))?
     db::register_drivers()
     let compiled = urls::compile_all(routes)?
-    agents::check_names(compiled, tools)?
+    agents::check_names(compiled, tools, resources: resources, prompts: prompts)?
     let mut t = templates::new(template_dirs, settings.server.debug)
     for app in apps {
         for (name, text) in app.default_templates {
@@ -151,6 +160,8 @@ pub fn site_without_database(settings: Settings, apps: Vec<App>) -> Result<Site,
         pool: None
         static_prefix: statics::prefix(settings.statics.url, hash)
         tools
+        resources
+        prompts
         keys: keys(settings, compiled.stateful() || settings.agents.enabled)?
         mailer: mail::mailer(settings)
         time_zone: Location::lookup(settings.time.zone)?
@@ -432,6 +443,18 @@ pub fn run_command(args: Vec<String>, apps: Vec<App>, observers: Vec<events::Obs
         }
         return devtools::call_from_stdin(settings, apps, tool)
     }
+    if command == "mcp-read" {
+        let Some(uri) = args.get(1) else {
+            return Err(errors::new("mcp-read takes the resource's URI"))
+        }
+        return devtools::print_resource(settings, apps, uri)
+    }
+    if command == "mcp-prompt" {
+        let Some(name) = args.get(1) else {
+            return Err(errors::new("mcp-prompt takes the prompt's name"))
+        }
+        return devtools::prompt_from_stdin(settings, apps, name)
+    }
     if command == "agent-key" {
         let Some(username) = args.get(1) else {
             return Err(errors::new("agent-key takes a username, and a name for the key"))
@@ -443,6 +466,8 @@ pub fn run_command(args: Vec<String>, apps: Vec<App>, observers: Vec<events::Obs
     }
     match command {
         "mcp-list" => devtools::print_list(settings, apps)
+        "mcp-resources" => devtools::print_resources(settings, apps)
+        "mcp-prompts" => devtools::print_prompts(settings, apps)
         "run" => serve(settings, apps, observers: observers)
         "migrate" => migrate(settings, apps)
         "routes" => routes(settings, apps)
@@ -459,7 +484,7 @@ pub fn run_command(args: Vec<String>, apps: Vec<App>, observers: Vec<events::Obs
         }
         _ => {
             let extra = if added.is_empty() { "" } else { f"; the project's apps add {added.map(|c| c.name).join(", ")}" }
-            Err(errors::new(f"unknown command; the commands are run, migrate, routes, check, createsuperuser, clearcache, agent-key, mcp-list, and mcp-call{extra}"))
+            Err(errors::new(f"unknown command; the commands are run, migrate, routes, check, createsuperuser, clearcache, agent-key, mcp-list, mcp-call, mcp-resources, mcp-read, mcp-prompts, and mcp-prompt{extra}"))
         }
     }
 }

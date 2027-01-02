@@ -1,13 +1,13 @@
 // Agents use a site through its `agent` routes and its apps' tools, each an
-// MCP tool. An agent route runs its view as a browser request would; an app
-// tool is a typed function without a route.
+// MCP tool, and its apps' resources and prompts. An agent route runs its view
+// as a browser request would; an app tool is a typed function without a route.
 use {
     std::{errors, http, time}
     std::encoding::json
     std::net::url
     std::sync::MutexCell
     web::{mcp, throttle}
-    crate::{auth, state, views}
+    crate::{auth, input, state, views}
     crate::urls::{AgentRoute, RESERVED_PREFIX, Urls, valid_tool_name}
     crate::views::{Ctx, HttpError, Site, State, User}
 }
@@ -37,15 +37,86 @@ pub fn tool<In, Out>(name: String, about: String, run: Fn(In, Ctx) -> Result<Out
     }
 }
 
+/// What a resource contains: `text` or `binary` makes it.
+pub type Contents = mcp::Contents
+
+/// One message of a prompt: `user` or `assistant` makes it.
+pub type Message = mcp::Message
+
+/// Text, as a resource's contents.
+pub fn text(body: String) -> Contents {
+    mcp::Contents::Text(body)
+}
+
+/// Bytes, such as an image, as a resource's contents.
+pub fn binary(bytes: Vec<u8>) -> Contents {
+    mcp::Contents::Binary(bytes)
+}
+
+/// A prompt's message from the person who uses it.
+pub fn user(body: String) -> Message {
+    mcp::Message { role: mcp::Role::User, text: body }
+}
+
+/// A prompt's message from the assistant, which shows it how to begin or go
+/// on.
+pub fn assistant(body: String) -> Message {
+    mcp::Message { role: mcp::Role::Assistant, text: body }
+}
+
+/// A document an app offers agents at a URI, and the function that reads it.
+pub struct Resource {
+    pub uri: String
+    pub name: String
+    pub about: String
+    pub mime_type: String
+    read: Fn(Ctx) -> Result<Contents, HttpError>
+}
+
+/// The resource at `uri` (`blog://about`), which `read` reads. A `{name}` in
+/// the URI matches any text up to a `/`, and a `{+name}` at its end matches the
+/// rest; `ctx.param(name)` gets the text.
+pub fn resource(uri: String, read: Fn(Ctx) -> Result<Contents, HttpError>, name: String, about: String, mime_type: String = "text/plain") -> Resource {
+    Resource { uri, name, about, mime_type, read }
+}
+
+/// A `resource` whose `read` takes the URI's captures as an `In`. Captures
+/// that do not fit are an error that names the field.
+pub fn resource_with<In>(uri: String, read: Fn(In, Ctx) -> Result<Contents, HttpError>, name: String, about: String, mime_type: String = "text/plain") -> Resource {
+    let fields = Frozen::new(input::fields_of::<In>())
+    Resource { uri, name, about, mime_type, read: |ctx| read(input::decode_texts::<In>(ctx.params, fields)?, ctx) }
+}
+
+/// Messages an app offers under a name, which a person picks to start or steer
+/// a conversation, the arguments they fill in, and the function that writes the
+/// messages.
+pub struct Prompt {
+    pub name: String
+    pub about: String
+    pub arguments: Vec<mcp::Argument>
+    write: Fn(Vec<(String, String)>, Ctx) -> Result<Vec<Message>, HttpError>
+}
+
+/// The prompt `name`, whose arguments are the fields of `In`. A field with a
+/// default, or an `Option`, may be left out. Arguments that do not fit are an
+/// error that names the field.
+pub fn prompt<In>(name: String, about: String, write: Fn(In, Ctx) -> Result<Vec<Message>, HttpError>) -> Prompt {
+    let fields = Frozen::new(input::fields_of::<In>())
+    let required = input::required_of::<In>()
+    let arguments = mcp::arguments::<In>().map(|a| mcp::Argument { name: a.name, required: required.contains(a.name) })
+    Prompt { name, about, arguments, write: |args, ctx| write(input::decode_texts::<In>(args, fields)?, ctx) }
+}
+
 /// The JSON Schema of `T`, for an `agent` route's `input`.
 pub fn schema<T>() -> json::Value {
     mcp::schema::<T>()
 }
 
-/// Rejects duplicate names among `urls`' agent routes and `tools`, tool names
-/// that start with the development tools' prefix, and tools missing a name or
+/// Rejects a name or URI used twice among `urls`' agent routes and `tools`,
+/// among `resources`, and among `prompts`; one the development tools hold
+/// (`wings_`, `wings:`); a URI that is not one; and anything missing a name or
 /// description.
-pub fn check_names(urls: Urls, tools: Vec<Tool>) -> Result<(), errors::Error> {
+pub fn check_names(urls: Urls, tools: Vec<Tool>, resources: Vec<Resource> = #[], prompts: Vec<Prompt> = #[]) -> Result<(), errors::Error> {
     let mut names = urls.agents().map(|r| r.name)
     for t in tools {
         if t.about == "" || !valid_tool_name(t.name) || t.name.starts_with(RESERVED_PREFIX) {
@@ -55,6 +126,27 @@ pub fn check_names(urls: Urls, tools: Vec<Tool>) -> Result<(), errors::Error> {
             return Err(errors::new(f"wings: two tools are named \"{t.name}\""))
         }
         names.push(t.name)
+    }
+    let mut uris: Vec<String> = #[]
+    for r in resources {
+        mcp::check_uri(r.uri).map_err(|e| errors::new(f"wings: {e}"))?
+        if r.name == "" || r.about == "" || r.uri.starts_with("wings:") {
+            return Err(errors::new(f"wings: resource \"{r.uri}\" needs a name, a description, and a URI not starting wings:"))
+        }
+        if uris.contains(r.uri) {
+            return Err(errors::new(f"wings: two resources are at \"{r.uri}\""))
+        }
+        uris.push(r.uri)
+    }
+    let mut prompt_names: Vec<String> = #[]
+    for p in prompts {
+        if p.about == "" || !valid_tool_name(p.name) || p.name.starts_with(RESERVED_PREFIX) {
+            return Err(errors::new(f"wings: prompt \"{p.name}\" needs a description and a name of letters, digits, _, -, and . not starting {RESERVED_PREFIX}"))
+        }
+        if prompt_names.contains(p.name) {
+            return Err(errors::new(f"wings: two prompts are named \"{p.name}\""))
+        }
+        prompt_names.push(p.name)
     }
     Ok(())
 }
@@ -70,6 +162,48 @@ pub fn tools_for(site: Frozen<Site>, user: Option<User>) -> Vec<mcp::Tool> {
     let mut out = site.urls.agents().map(|r| route_tool(site, r, user))
     out.extend(site.tools.map(|t| app_tool(site, t, user)))
     out
+}
+
+/// The MCP resources of `site`.
+pub fn mcp_resources(site: Site) -> Vec<mcp::Resource> {
+    resources_for(Frozen::new(site), None)
+}
+
+/// The MCP resources of `site` read as `user`, which each gets from
+/// `ctx.user()`.
+pub fn resources_for(site: Frozen<Site>, user: Option<User>) -> Vec<mcp::Resource> {
+    site.resources.map(|r| mcp::Resource {
+        uri: r.uri
+        name: r.name
+        description: r.about
+        mime_type: r.mime_type
+        read: |captures| (r.read)(ctx_for(site, captures, user)).map_err(|e| refusal(site, e))
+    })
+}
+
+/// The MCP prompts of `site`.
+pub fn mcp_prompts(site: Site) -> Vec<mcp::Prompt> {
+    prompts_for(Frozen::new(site), None)
+}
+
+/// The MCP prompts of `site` filled in as `user`, which each gets from
+/// `ctx.user()`.
+pub fn prompts_for(site: Frozen<Site>, user: Option<User>) -> Vec<mcp::Prompt> {
+    site.prompts.map(|p| mcp::Prompt {
+        name: p.name
+        description: p.about
+        arguments: p.arguments
+        get: |args| (p.write)(args, ctx_for(site, #[], user)).map_err(|e| refusal(site, e))
+    })
+}
+
+// An error as MCP reports it for a resource or a prompt.
+fn refusal(site: Frozen<Site>, e: HttpError) -> mcp::Refusal {
+    match e.status {
+        404 => mcp::Refusal::NotFound
+        status if status < 500 => mcp::Refusal::Invalid(e.message)
+        _ => mcp::Refusal::Failed(shown(site, e))
+    }
 }
 
 // The context a tool runs with: the caller's user, if any.
@@ -88,14 +222,23 @@ pub struct Endpoint {
     limits: throttle::Limiter<throttle::Memory>
 }
 
-/// The endpoint that serves `site`'s agent routes and tools.
+/// The endpoint that serves `site`'s agent routes, tools, resources and
+/// prompts.
 pub fn endpoint(site: Frozen<Site>) -> Endpoint {
     let server_for = |r: http::Request| -> Option<mcp::Server> {
         let token = state::bearer_token(r)?
         let found = auth::bearer_user(site, token).ok()??
-        Some(mcp::Server { name: "wings", version: crate::VERSION, tools: tools_for(site, Some(found.user)) })
+        let user = Some(found.user)
+        Some(mcp::Server {
+            name: "wings"
+            version: crate::VERSION
+            tools: tools_for(site, user)
+            resources: resources_for(site, user)
+            prompts: prompts_for(site, user)
+        })
     }
-    Endpoint { site, mcp: mcp::http_handler(server_for), limits: throttle::Limiter { store: throttle::Memory::new(), window_ms: 60_000 } }
+    let handler = mcp::http_handler(server_for, trusted_origins: site.settings.csrf.trusted_origins)
+    Endpoint { site, mcp: handler, limits: throttle::Limiter { store: throttle::Memory::new(), window_ms: 60_000 } }
 }
 
 /// The path of the endpoint's OAuth 2.0 Protected Resource Metadata (RFC
@@ -217,6 +360,9 @@ fn call_route(site: Frozen<Site>, r: AgentRoute, captures: Vec<String>, args: js
         .filter_map(|(k, v)| text_of(v).map(|t| (k, t)))
     let query = query_pairs.map(|(k, v)| url::query_escape(k) + "=" + url::query_escape(v)).join("&")
     let body = json::get(args, "body").filter(|b| !json::is_null(b)).map(|b| json::encode(b).unwrap_or("")).unwrap_or("")
+    if let Some(plan) = r.plan && let Err(e) = plan.check_agent(user, body) {
+        return failure(site, e)
+    }
     let request = http::Request {
         method: "POST"
         path
@@ -249,10 +395,14 @@ fn answer(response: http::Response) -> mcp::ToolResult {
     }
 }
 
-// An error as the error page shows it: a server error's message only in
+// An error's message as the error page shows it: a server error's only in
 // debug mode.
+fn shown(site: Frozen<Site>, e: HttpError) -> String {
+    if site.settings.server.debug || e.status < 500 { e.message } else { "internal server error" }
+}
+
 fn failure(site: Frozen<Site>, e: HttpError) -> mcp::ToolResult {
-    let message = if site.settings.server.debug || e.status < 500 { e.message } else { "internal server error" }
+    let message = shown(site, e)
     mcp::ToolResult {
         text: message
         structured: Some(object(#[("status", json::Value::Int(e.status)), ("body", json::Value::String(message))]))
@@ -274,11 +424,12 @@ mod tests {
         std::{errors, http}
         std::encoding::json
         web::mcp
-        super::{Tool, check_names, mcp_tools, schema, tool}
+        super::{Contents, Message, Prompt, Resource, Tool, assistant, binary, check_names, mcp_prompts, mcp_resources, mcp_tools, prompt, resource, resource_with, resources_for, schema, text, tool, tools_for, user}
+        crate::policy::{Login, Policy}
         crate::settings::Settings
         crate::templates
-        crate::urls::{agent, compile_all, get}
-        crate::views::{Ctx, HttpError, Site}
+        crate::urls::{agent, compile_all, get, include}
+        crate::views::{Ctx, HttpError, Site, User}
     }
 
     struct Echo {
@@ -355,6 +506,147 @@ mod tests {
         assert(missing.is_error)
         assert(missing.text.contains("id"), missing.text)
         Ok(())
+    }
+
+    // The status `user` gets calling a tool whose route group has `policy`.
+    fn status_under(policy: Policy, user: Option<User>, args: String = "{}") -> Result<Option<i64>, errors::Error> {
+        let mut s = site(true, #[])?
+        s.urls = compile_all(include("staff/", #[agent("make", plain, name: "make", about: "Make one")], policy: policy))?
+        let tools = tools_for(Frozen::new(s), user)
+        Ok(json::as_i64(at((tools[0].run)(json::parse(args)?).structured, "/status")))
+    }
+
+    #[test]
+    fn an_agent_route_requires_its_groups_permission() -> Result<(), errors::Error> {
+        let publish = Policy { login: Some(Login { permission: "blog.publish" }) }
+        assert_eq(status_under(publish, None)?, Some(401))
+        assert_eq(status_under(publish, Some(User { id: 1 }))?, Some(403))
+        assert_eq(status_under(publish, Some(User { id: 1, permissions: #["blog.publish"] }))?, Some(201))
+        Ok(())
+    }
+
+    #[test]
+    fn an_agent_route_requires_staff_when_its_group_does() -> Result<(), errors::Error> {
+        let staff = Policy { login: Some(Login { staff: true }) }
+        assert_eq(status_under(staff, Some(User { id: 1, permissions: #["*"] }))?, Some(403))
+        assert_eq(status_under(staff, Some(User { id: 1, is_staff: true }))?, Some(201))
+        Ok(())
+    }
+
+    #[test]
+    fn an_agent_route_refuses_a_body_over_its_groups_limit() -> Result<(), errors::Error> {
+        let small = Policy { max_body_bytes: Some(8) }
+        assert_eq(status_under(small, None, args: """{"body": "0123456789"}""")?, Some(413))
+        assert_eq(status_under(small, None, args: """{"body": "0123"}""")?, Some(201))
+        Ok(())
+    }
+
+    struct PostRef {
+        id: i64
+    }
+
+    fn post_text(p: PostRef, c: Ctx) -> Result<Contents, HttpError> {
+        if p.id == 0 { return Err(HttpError::not_found()) }
+        if p.id == 9 { return Err(HttpError::from(errors::new("database password is hunter2"))) }
+        let reader = c.user().map(|u| u.username).unwrap_or("nobody")
+        Ok(text(f"post {p.id} for {reader}"))
+    }
+
+    fn logo(_c: Ctx) -> Result<Contents, HttpError> {
+        Ok(binary(#[1, 2, 3]))
+    }
+
+    struct Week {
+        number: i64
+        tone: String = "plain"
+    }
+
+    fn week(w: Week, _c: Ctx) -> Result<Vec<Message>, HttpError> {
+        Ok(#[user(f"Sum up week {w.number}, {w.tone}"), assistant("Here it is.")])
+    }
+
+    fn offers(debug: bool) -> Result<Site, errors::Error> {
+        let mut s = site(debug, #[])?
+        s.resources = #[
+            resource("blog://logo", logo, name: "logo", about: "The logo", mime_type: "image/png")
+            resource_with::<PostRef>("blog://posts/{id}", post_text, name: "post", about: "One post")
+        ]
+        s.prompts = #[prompt::<Week>("weekly", "Sums up a week", week)]
+        Ok(s)
+    }
+
+    // What reading `uri` as `reader` gives: its text, or why it was refused.
+    fn read(s: Site, uri: String, reader: Option<User> = None) -> Result<String, errors::Error> {
+        let server = mcp::Server { name: "t", version: "1", resources: resources_for(Frozen::new(s), reader) }
+        let Some((found, captures)) = server.find(uri) else {
+            return Err(errors::new(f"no resource {uri}"))
+        }
+        Ok(match (found.read)(captures) {
+            Ok(mcp::Contents::Text(body)) => body
+            Ok(mcp::Contents::Binary(bytes)) => f"{bytes}"
+            Err(mcp::Refusal::NotFound) => "not found"
+            Err(mcp::Refusal::Invalid(why)) => f"invalid: {why}"
+            Err(mcp::Refusal::Failed(why)) => f"failed: {why}"
+        })
+    }
+
+    #[test]
+    fn a_resource_reads_as_its_caller_with_typed_captures() -> Result<(), errors::Error> {
+        assert_eq(read(offers(true)?, "blog://posts/4", reader: Some(User { id: 1, username: "ada" }))?, "post 4 for ada")
+        assert_eq(read(offers(true)?, "blog://posts/4")?, "post 4 for nobody")
+        assert_eq(read(offers(true)?, "blog://logo")?, "#[1, 2, 3]")
+        let listed = mcp_resources(offers(true)?)
+        assert_eq(listed.map(|r| (r.uri, r.mime_type)), #[("blog://logo", "image/png"), ("blog://posts/{id}", "text/plain")])
+        Ok(())
+    }
+
+    #[test]
+    fn a_resource_refuses_as_its_view_would() -> Result<(), errors::Error> {
+        assert_eq(read(offers(true)?, "blog://posts/0")?, "not found")
+        let wrong = read(offers(true)?, "blog://posts/four")?
+        assert(wrong.starts_with("invalid: ") && wrong.contains("id"), wrong)
+        assert(!read(offers(false)?, "blog://posts/9")?.contains("hunter2"))
+        assert(read(offers(true)?, "blog://posts/9")?.contains("hunter2"))
+        Ok(())
+    }
+
+    #[test]
+    fn a_prompt_takes_its_arguments_by_type() -> Result<(), errors::Error> {
+        let all = mcp_prompts(offers(true)?)
+        assert_eq(all[0].arguments.map(|a| (a.name, a.required)), #[("number", true), ("tone", false)])
+        let Ok(messages) = (all[0].get)(#[("number", "7")]) else {
+            return Err(errors::new("the prompt refused a whole number"))
+        }
+        assert_eq(messages.map(|m| m.text), #["Sum up week 7, plain", "Here it is."])
+        assert_eq(messages[1].role, mcp::Role::Assistant)
+        match (all[0].get)(#[("number", "seven")]) {
+            Err(mcp::Refusal::Invalid(why)) => assert(why.contains("number"), why)
+            _ => assert(false, "a prompt refuses a number that is not one")
+        }
+        Ok(())
+    }
+
+    fn refused(resources: Vec<Resource>, prompts: Vec<Prompt> = #[]) -> bool {
+        match compile_all(#[]) {
+            Ok(urls) => check_names(urls, #[], resources: resources, prompts: prompts).is_err()
+            Err(_) => false
+        }
+    }
+
+    #[test]
+    fn resources_and_prompts_need_names_of_their_own() {
+        let at = |uri: String, name: String, about: String| resource(uri, logo, name: name, about: about)
+        assert(!refused(#[at("blog://a", "a", "A"), at("blog://b", "b", "B")]))
+        assert(refused(#[at("blog://a", "a", "A"), at("blog://a", "b", "B")]))
+        assert(refused(#[at("blog", "a", "A")]))
+        assert(refused(#[at("wings://a", "a", "A")]))
+        assert(refused(#[at("blog://a", "", "A")]))
+        assert(refused(#[at("blog://a", "a", "")]))
+        let named = |name: String| prompt::<Week>(name, "About", week)
+        assert(!refused(#[], prompts: #[named("a"), named("b")]))
+        assert(refused(#[], prompts: #[named("a"), named("a")]))
+        assert(refused(#[], prompts: #[named("wings_a")]))
+        assert(refused(#[], prompts: #[named("a b")]))
     }
 
     #[test]

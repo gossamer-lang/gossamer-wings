@@ -1,13 +1,13 @@
 ---
 title: Agents
-description: Gossamer Wings sets up new projects for coding agents. Agents can check, render, request and migrate the project through MCP, and your views can become MCP tools.
+description: Gossamer Wings sets up new projects for coding agents, which check, render, request and migrate them through MCP. A site can offer agents its own MCP tools, resources and prompts.
 ---
 
 # Agents
 
 Agents get
-development tools for building your site, and your site can offer tools to
-agents.
+development tools for building your site, and your site can offer agents tools,
+resources and prompts of its own.
 
 ## The Development Tools
 
@@ -62,6 +62,15 @@ urls::agent("blog/{id}", post_detail_any, name: "read-post", about: "Read one po
 
 `input: Some(agents::schema::<Body>())` describes a JSON body the tool takes.
 
+An agent route takes the policy of the group it is in. Under
+`include("blog/", routes, policy: login_required("blog.publish"))`, a call by a
+user without `blog.publish` gets a 403, and one without a user a 401, as in
+`wings mcp`, whose calls have no user. `max_body_bytes` applies too.
+`rate_limit` does not: `[agents] calls_per_minute` limits each key.
+
+Tools, resources and prompts, below, have no route and so no policy: check
+`ctx.user()` in them.
+
 A typed tool with no route. Input of the wrong shape gets an error that names
 the field:
 
@@ -86,8 +95,60 @@ wings::App {
 }
 ```
 
-The `wings` development server lists the site's agent routes and app tools
-beside the development tools, so an agent can call them while it builds them.
+## A Site's Resources
+
+A resource is a document an agent reads at a URI. The function runs on each
+read:
+
+```gossamer
+pub struct PostRef {
+    id: i64
+}
+
+pub fn post_text(p: PostRef, ctx: Ctx) -> Result<agents::Contents, HttpError> {
+    let mut db = ctx.db()?
+    let post = sqlx::optional::<Post>(&mut db, query::select("blog_posts").where_eq("id", p.id))?.ok_or(HttpError::not_found())?
+    Ok(agents::text(f"# {post.title}\n\n{post.body}"))
+}
+
+wings::App {
+    name: "blog"
+    resources: #[
+        agents::resource("blog://about", about, name: "about", about: "What the blog covers")
+        agents::resource_with::<PostRef>("blog://posts/{id}", post_text, name: "post", about: "One post", mime_type: "text/markdown")
+    ]
+}
+```
+
+- `{id}` matches text up to a `/`, and `{+path}`, at the end, the rest. Agents
+  see a URI with captures as a template.
+- `resource` takes a `Fn(Ctx)`, which reads a capture with `ctx.param("id")`.
+  `resource_with` decodes the captures into a struct.
+- `agents::text` returns text and `agents::binary` bytes, such as an image.
+
+## A Site's Prompts
+
+A prompt is a message a person picks by name in their client, often as a slash
+command. The fields of its struct are the arguments they fill in:
+
+```gossamer
+pub struct Week {
+    number: i64
+    tone: String = "friendly"
+}
+
+pub fn weekly(w: Week, _ctx: Ctx) -> Result<Vec<agents::Message>, HttpError> {
+    Ok(#[agents::user(f"Write a {w.tone} summary of the posts of week {w.number}.")])
+}
+
+prompts: #[agents::prompt::<Week>("weekly-summary", "Sums up a week of posts", weekly)]
+```
+
+A field with a default, or an `Option`, may be left out. `agents::assistant`
+makes a message from the assistant, to show it how to go on.
+
+`wings mcp` lists the site's agent routes, tools, resources and prompts beside
+the development tools, so an agent can use them while it builds them.
 
 ## Agents in Production
 
@@ -100,15 +161,18 @@ url = "/agents/mcp"        # the default
 calls_per_minute = 60      # per key or token subject; past it the response is 429
 ```
 
-The endpoint serves the site's agent routes and app tools over Streamable
-HTTP, never the development tools. Each request carries a user's API key:
+The endpoint serves the site's agent routes, tools, resources and prompts over
+Streamable HTTP, never the development tools. It speaks MCP `2026-07-28` and
+the versions before it, and keeps no sessions, so any of a site's servers can
+take any request. A web page of another site gets a 403 unless `[csrf]
+trusted_origins` lists it. Each request carries a user's API key:
 
 ```sh
 wings agent-key ada laptop
 ```
 
 The command prints the key once; the site stores only a digest of it. An agent sends
-it as `Authorization: Bearer <key>`, and views and tools read the key's user
+it as `Authorization: Bearer <key>`, and every function reads the key's user
 from `ctx.user()`. `auth::revoke_api_key` ends a key.
 
 MCP clients that sign in through OAuth take a token from an identity provider

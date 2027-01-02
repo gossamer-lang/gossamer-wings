@@ -57,7 +57,7 @@ pub fn open(site: Frozen<Site>, plan: RoutePlan, r: http::Request) -> Result<Mut
             let target = f"{site.settings.auth.login_url}?next={url::query_escape(next)}"
             return Err(http::Response::text(303, "").with_header("Location", target))
         }
-        if (login.staff && !user.is_staff) || (login.permission != "" && !user.has_perm(login.permission)) {
+        if !login.admits(user) {
             return Err(error_page(site, r, HttpError::forbidden()))
         }
     }

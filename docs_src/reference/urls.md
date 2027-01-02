@@ -105,7 +105,7 @@ What the site's OpenAPI document says about a route (see `Route`).
 pub struct AgentRoute
 ```
 
-An `agent` route as a tool: its name, pattern, description, input schema, and view.
+An `agent` route as a tool: its name, pattern, description, input schema, view, and the plan of its policy, if it has one.
 
 | Field | Meaning |
 |---|---|
@@ -114,6 +114,7 @@ An `agent` route as a tool: its name, pattern, description, input schema, and vi
 | `about: String` |  |
 | `input: json::Value` |  |
 | `view: View` |  |
+| `plan: Option<RoutePlan>` |  |
 
 ## Functions
 

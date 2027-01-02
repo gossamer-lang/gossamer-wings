@@ -94,7 +94,7 @@ Iterate quickly with an expressive language that makes errors hard.
 
 ### Agent Friendly
 
-New projects come set up for coding agents. Agents can check the project, render templates, send requests and run migrations, and your views can become MCP tools.
+New projects come set up for coding agents. Agents can check the project, render templates, send requests and run migrations, and your site can offer MCP tools, resources and prompts of its own.
 
 </div>
 

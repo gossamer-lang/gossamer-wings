@@ -7,7 +7,7 @@ use {
     sqlx::query
     web::{form, totp}
     wings
-    wings::{auth, sessions, test}
+    wings::{agents, auth, sessions, test}
     wings::policy::{Policy, bearer_required, login_required}
     wings::urls::{agent, get, post}
     wings::views::{Ctx, HttpError, redirect, render, text}
@@ -52,6 +52,23 @@ fn signup(r: http::Request, _ctx: Ctx) -> Result<http::Response, HttpError> {
     redirect(f"/signed/{s.name}/{s.age}")
 }
 
+struct NoteRef {
+    id: i64
+}
+
+fn note(n: NoteRef, ctx: Ctx) -> Result<agents::Contents, HttpError> {
+    let Some(u) = ctx.user() else { return Err(HttpError::forbidden()) }
+    Ok(agents::text(f"note {n.id} of {u.username}"))
+}
+
+struct Topic {
+    topic: String
+}
+
+fn outline(t: Topic, _ctx: Ctx) -> Result<Vec<agents::Message>, HttpError> {
+    Ok(#[agents::user(f"Outline a note about {t.topic}")])
+}
+
 fn demo() -> wings::App {
     let csrf = Policy { session: Some(true), csrf: Some(true) }
     wings::App {
@@ -69,6 +86,8 @@ fn demo() -> wings::App {
             post("api/notes/", whoami, name: "api-notes", policy: bearer_required(permission: "notes.write"))
             get("either/", whoami, name: "either", policy: Policy { bearer: Some(true), session: Some(true), login: login_required().login })
         ]
+        resources: #[agents::resource_with::<NoteRef>("demo://notes/{id}", note, name: "note", about: "One note")]
+        prompts: #[agents::prompt::<Topic>("outline", "Outlines a note", outline)]
     }
 }
 
@@ -367,22 +386,51 @@ fn agents_reach_the_site_only_with_a_key_and_within_its_budget() -> Result<(), e
     let mut db = c.db()?
     let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
     let key = auth::create_api_key(&mut db, ada, "laptop")?
-    let call = |key: String, body: String, session: String| {
-        let mut headers = #[("Content-Type", "application/json"), ("Authorization", f"Bearer {key}")]
-        if session != "" { headers.push(("Mcp-Session-Id", session)) }
+    let call = |key: String, body: String| {
+        let headers = #[("Content-Type", "application/json"), ("Authorization", f"Bearer {key}")]
         http::Request { method: "POST", path: "/agents/mcp", query: "", headers, body }
     }
     let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}"
-    assert_eq(c.request(call("wk_not_a_key", init, "")).status, 401)
-    let opened = c.request(call(key, init, ""))
-    assert_eq(opened.status, 200)
-    let session = test::header(opened, "Mcp-Session-Id")
-    let called = c.request(call(key, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"who-am-i\",\"arguments\":{}}}", session))
+    assert_eq(c.request(call("wk_not_a_key", init)).status, 401)
+    assert_eq(c.request(call(key, init)).status, 200)
+    let called = c.request(call(key, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"who-am-i\",\"arguments\":{}}}"))
     assert(called.body.contains("ada"), called.body)
-    let third = c.request(call(key, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}", session))
+    let third = c.request(call(key, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}"))
     assert_eq(third.status, 200)
-    assert_eq(c.request(call(key, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}", session)).status, 429)
+    assert_eq(c.request(call(key, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}")).status, 429)
     assert(auth::revoke_api_key(&mut db, key)?)
+    Ok(())
+}
+
+#[test]
+fn an_agent_reads_resources_and_prompts_without_a_handshake() -> Result<(), errors::Error> {
+    let mut c = test::client(#[auth::app(), demo()], "[agents]\nenabled = true\n")?
+    let mut db = c.db()?
+    let ada = auth::create_user(&mut db, "ada", "ada@example.com", PASSWORD)?
+    let key = auth::create_api_key(&mut db, ada, "laptop")?
+    let call = |method: String, name: String, params: String| {
+        let meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}"
+        let mut headers = #[
+            ("Content-Type", "application/json")
+            ("Authorization", f"Bearer {key}")
+            ("MCP-Protocol-Version", "2026-07-28")
+            ("Mcp-Method", method)
+        ]
+        if name != "" { headers.push(("Mcp-Name", name)) }
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method + "\",\"params\":{" + params + meta + "}}"
+        http::Request { method: "POST", path: "/agents/mcp", query: "", headers, body }
+    }
+    let found = c.request(call("server/discover", "", ""))
+    assert(found.body.contains("\"prompts\":{}") && found.body.contains("\"resources\":{}"), found.body)
+    let listed = c.request(call("resources/templates/list", "", ""))
+    assert(listed.body.contains("demo://notes/{id}"), listed.body)
+    let read = c.request(call("resources/read", "demo://notes/7", "\"uri\":\"demo://notes/7\","))
+    assert(read.body.contains("note 7 of ada"), read.body)
+    let filled = c.request(call("prompts/get", "outline", "\"name\":\"outline\",\"arguments\":{\"topic\":\"moths\"},"))
+    assert(filled.body.contains("Outline a note about moths"), filled.body)
+    let mut foreign = call("server/discover", "", "")
+    foreign.headers.push(("Origin", "https://evil.test"))
+    assert_eq(c.request(foreign).status, 403)
     Ok(())
 }
 

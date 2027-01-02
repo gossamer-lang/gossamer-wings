@@ -103,7 +103,8 @@ tools: #[agents::tool::<views::Search, views::Found>("search-posts", "Published 
 In development, `wings mcp` lists the tool next to the development tools, so a
 coding agent can call it while it works on the site. A live site accepts agents
 once you set `[agents] enabled = true`, each with an API key from
-`wings agent-key USER`. [Agents](../agents.md) has the details.
+`wings agent-key USER`. An app can offer resources and prompts too:
+[Agents](../agents.md) has the details.
 
 ## Done
 

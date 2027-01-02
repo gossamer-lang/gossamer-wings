@@ -30,11 +30,15 @@ pub struct Fields<In> {
 /// an `Option`, is optional.
 pub fn schema_of<In>() -> json::Value {
     let mut schema = mcp::schema::<In>()
-    let fields = fields_of::<In>()
-    if fields.start.is_some() {
-        json::set(&mut schema, "required", json::to_value(fields.required).unwrap_or(json::Value::Array(#[])))
-    }
+    json::set(&mut schema, "required", json::Value::Array(required_of::<In>().map(|name| json::Value::String(name))))
     schema
+}
+
+/// The names of the fields of `In` a request must include.
+pub fn required_of<In>() -> Vec<String> {
+    let fields = fields_of::<In>()
+    if fields.start.is_some() { return fields.required }
+    json::get(mcp::schema::<In>(), "required").and_then(|r| json::as_array(r)).unwrap_or(#[]).filter_map(|name| json::as_str(name))
 }
 
 /// The fields of `In`, for `decode`.
@@ -237,15 +241,32 @@ fn text_of(params: Vec<(String, String)>, r: http::Request, name: String) -> Opt
     r.query_value(name)
 }
 
-// Decodes `In` through a JSON object built from the captures, the query, and
-// the body, whose media type is `content`.
-fn decode_document<In>(r: http::Request, params: Vec<(String, String)>, kinds: Vec<(String, String)>, content: String) -> Result<In, HttpError> {
+/// Decodes `In` from named texts alone, such as the captures of a resource's
+/// URI or the arguments of a prompt, each parsed as `decode` parses it.
+pub fn decode_texts<In>(texts: Vec<(String, String)>, fields: Frozen<Fields<In>>) -> Result<In, HttpError> {
+    from_document::<In>(text_members(texts, fields.kinds)?)
+}
+
+// A JSON object of `texts`, each parsed as its kind. The first of a name is
+// kept.
+fn text_members(texts: Vec<(String, String)>, kinds: Vec<(String, String)>) -> Result<json::Value, HttpError> {
     let mut doc = json::Value::object(#[])
-    for (name, text) in params {
+    for (name, text) in texts {
         if json::get(doc, name).is_none() {
             json::set(&mut doc, name, from_text(kinds, name, text)?)
         }
     }
+    Ok(doc)
+}
+
+fn from_document<In>(doc: json::Value) -> Result<In, HttpError> {
+    json::from_value::<In>(doc).map_err(|e| HttpError::bad_request(f"{e}"))
+}
+
+// Decodes `In` through a JSON object built from the captures, the query, and
+// the body, whose media type is `content`.
+fn decode_document<In>(r: http::Request, params: Vec<(String, String)>, kinds: Vec<(String, String)>, content: String) -> Result<In, HttpError> {
+    let mut doc = text_members(params, kinds)?
     for (name, text) in r.query_pairs {
         if json::get(doc, name).is_none() {
             json::set(&mut doc, name, from_text(kinds, name, text)?)
@@ -275,7 +296,7 @@ fn decode_document<In>(r: http::Request, params: Vec<(String, String)>, kinds: V
         }
         _ => {}
     }
-    json::from_value::<In>(doc).map_err(|e| HttpError::bad_request(f"{e}"))
+    from_document::<In>(doc)
 }
 
 // Each property in `schema`, with its JSON type.

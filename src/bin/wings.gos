@@ -13,7 +13,7 @@
 
 use {
     std::{env, errors, fs, path, process}
-    std::encoding::json
+    std::encoding::{base64, json}
     std::process::{Command, Stdio}
     web::mcp
     wings
@@ -248,10 +248,12 @@ fn serve_mcp(rest: Vec<String>) -> Result<(), errors::Error> {
             run: startapp_tool
         }]
         resources: #[
-            mcp::Resource { uri: "wings://skill-card", name: "Gossamer Wings skill card", mime_type: "text/markdown", text: wings::SKILL_CARD }
-            mcp::Resource { uri: "wings://settings-reference", name: "Wings settings", mime_type: "text/markdown", text: settings::reference() }
+            mcp::Resource { uri: "wings://skill-card", name: "Gossamer Wings skill card", mime_type: "text/markdown", read: |_c| Ok(mcp::Contents::Text(wings::SKILL_CARD)) }
+            mcp::Resource { uri: "wings://settings-reference", name: "Wings settings", mime_type: "text/markdown", read: |_c| Ok(mcp::Contents::Text(settings::reference())) }
         ]
         dynamic: Some(mcp::Dynamic { list: project_tools, call: project_call })
+        dynamic_resources: Some(mcp::DynamicResources { list: project_resources, read: project_read })
+        dynamic_prompts: Some(mcp::DynamicPrompts { list: project_prompts, get: project_prompt })
     }
     server.serve_stdio()
 }
@@ -333,25 +335,89 @@ fn project_tool(name: String, description: String, input_schema: json::Value) ->
 }
 
 fn project_call(name: String, args: json::Value) -> Option<mcp::ToolResult> {
-    if !in_site().unwrap_or(false) { return None }
-    let input = json::encode(args).unwrap_or("{}")
-    let outcome = project_program(#["mcp-call", name], input)
-    let Ok((code, out, err)) = outcome else {
-        return Some(mcp::ToolResult { text: f"{outcome.err().map(|e| e.to_string()).unwrap_or("")}", is_error: true })
-    }
-    if code != 0 {
-        if err.contains(f"no tool is named {name}") {
-            return None
+    match in_site() {
+        Ok(false) => None
+        Ok(true) => match call_in_project(name, args) {
+            Ok(result) => result
+            Err(e) => Some(mcp::ToolResult { text: f"{e}", is_error: true })
         }
-        return Some(mcp::ToolResult { text: err.trim(), is_error: true })
+        Err(e) => Some(mcp::ToolResult { text: f"{e}", is_error: true })
     }
-    let Ok(answer) = json::parse(last_line(out)) else {
-        return Some(mcp::ToolResult { text: f"the program answered no result: {out}", is_error: true })
+}
+
+// The result of the project's tool `name`, or `None` if it has no such tool.
+fn call_in_project(name: String, args: json::Value) -> Result<Option<mcp::ToolResult>, errors::Error> {
+    let code, out, err = project_program(#["mcp-call", name], json::encode(args)?)?
+    if code != 0 {
+        if err.contains(f"no tool is named {name}") { return Ok(None) }
+        return Err(errors::new(err.trim()))
     }
-    let structured = json::get(answer, "structured").filter(|v| !json::is_null(v))
-    Some(mcp::ToolResult {
-        text: json::get(answer, "text").and_then(|t| json::as_str(t)).unwrap_or("")
-        structured
-        is_error: json::get(answer, "isError").and_then(|e| json::as_bool(e)).unwrap_or(false)
-    })
+    let answer = json::decode::<devtools::CallAnswer>(last_line(out)).map_err(|e| errors::wrap(e, f"the program answered no result: {out}"))?
+    Ok(Some(mcp::ToolResult { text: answer.text, structured: answer.structured.filter(|v| !json::is_null(v)), is_error: answer.is_error }))
+}
+
+// The JSON the project's program prints for `args`, decoded, or the error it
+// stopped with.
+fn project_answer<T>(args: Vec<String>, input: String) -> Result<T, errors::Error> {
+    let code, out, err = project_program(args, input)?
+    if code != 0 { return Err(errors::new(err.trim())) }
+    json::decode::<T>(last_line(out))
+}
+
+// What the project's program lists for `command`. While it does not build
+// there is nothing to list, and the resources of `wings mcp` itself stay
+// available; stderr says why.
+fn project_listing<T>(command: String) -> Result<Vec<T>, errors::Error> {
+    if !in_site()? { return Ok(#[]) }
+    match project_answer::<Vec<T>>(#[command], "") {
+        Ok(listed) => Ok(listed)
+        Err(e) => {
+            eprintln(f"wings mcp: {e}")
+            Ok(#[])
+        }
+    }
+}
+
+fn project_resources() -> Result<Vec<mcp::ListedResource>, errors::Error> {
+    project_listing::<mcp::ListedResource>("mcp-resources")
+}
+
+fn project_read(uri: String) -> Option<Result<(String, mcp::Contents), mcp::Refusal>> {
+    match in_site() {
+        Ok(false) => None
+        Ok(true) => Some(read_from_project(uri))
+        Err(e) => Some(Err(failed(e)))
+    }
+}
+
+fn read_from_project(uri: String) -> Result<(String, mcp::Contents), mcp::Refusal> {
+    match project_answer::<devtools::ReadAnswer>(#["mcp-read", uri], "").map_err(failed)? {
+        devtools::ReadAnswer::Text { mime_type, text } => Ok((mime_type, mcp::Contents::Text(text)))
+        devtools::ReadAnswer::Binary { mime_type, base64: encoded } => Ok((mime_type, mcp::Contents::Binary(base64::decode(encoded).map_err(failed)?)))
+        devtools::ReadAnswer::Refused(why) => Err(why)
+    }
+}
+
+fn project_prompts() -> Result<Vec<mcp::ListedPrompt>, errors::Error> {
+    project_listing::<mcp::ListedPrompt>("mcp-prompts")
+}
+
+fn project_prompt(name: String, args: Vec<(String, String)>) -> Option<Result<Vec<mcp::Message>, mcp::Refusal>> {
+    match in_site() {
+        Ok(false) => None
+        Ok(true) => Some(prompt_from_project(name, args))
+        Err(e) => Some(Err(failed(e)))
+    }
+}
+
+fn prompt_from_project(name: String, args: Vec<(String, String)>) -> Result<Vec<mcp::Message>, mcp::Refusal> {
+    let input = json::encode(args).map_err(failed)?
+    match project_answer::<devtools::PromptAnswer>(#["mcp-prompt", name], input).map_err(failed)? {
+        devtools::PromptAnswer::Messages(messages) => Ok(messages)
+        devtools::PromptAnswer::Refused(why) => Err(why)
+    }
+}
+
+fn failed(e: errors::Error) -> mcp::Refusal {
+    mcp::Refusal::Failed(f"{e}")
 }

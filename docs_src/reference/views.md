@@ -47,6 +47,8 @@ What every request reads: the settings, the routes, the templates, the database 
 | `pool: Option<crate::db::Pool>` |  |
 | `static_prefix: String` | `[static] url` with the build's content hash: `/static/3fa94c0d1e2b/`. |
 | `tools: Vec<agents::Tool> = #[]` | The apps' tools for agents. |
+| `resources: Vec<agents::Resource> = #[]` | The apps' resources for agents. |
+| `prompts: Vec<agents::Prompt> = #[]` | The apps' prompts for agents. |
 | `observers: Vec<events::Observer> = #[]` | The functions notified of each request's events; none by default, in which case requests do no event work. |
 | `keys: Keys = Keys {}` | The keys derived from `[secret] key`, one per use. |
 | `mailer: mail::Mailer = mail::Mailer::Console` | Where the site's mail goes (`[mail]`). |

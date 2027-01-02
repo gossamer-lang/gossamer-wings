@@ -54,6 +54,10 @@ pub struct Site {
     pub static_prefix: String
     /// The apps' tools for agents.
     pub tools: Vec<agents::Tool> = #[]
+    /// The apps' resources for agents.
+    pub resources: Vec<agents::Resource> = #[]
+    /// The apps' prompts for agents.
+    pub prompts: Vec<agents::Prompt> = #[]
     /// The functions notified of each request's events; none by default, in
     /// which case requests do no event work.
     pub observers: Vec<events::Observer> = #[]

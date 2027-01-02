@@ -15,4 +15,4 @@ explain the parts they use.
 - [Serve HTTPS](https.md)
 - [Run behind a proxy](proxy.md)
 - [Keep sessions in the database](database-sessions.md)
-- [Offer a tool to agents](agent-tool.md)
+- [Offer tools and resources to agents](agent-tool.md)

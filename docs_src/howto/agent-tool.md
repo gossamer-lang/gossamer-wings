@@ -1,12 +1,13 @@
 ---
-title: Offer a tool to agents
-description: Let AI agents call a Gossamer Wings site over MCP - a typed tool, trying it in development, and turning on the production endpoint with API keys.
+title: Offer tools and resources to agents
+description: Let AI agents use a Gossamer Wings site over MCP - a typed tool, a resource, a prompt, trying them in development, and turning on the production endpoint with API keys.
 ---
 
-# Offer a Tool to Agents
+# Offer Tools and Resources to Agents
 
-A site can offer typed tools that AI agents call over MCP. A tool takes its
-JSON input as a struct, and returns a struct as JSON.
+A site can offer AI agents typed tools to call, resources to read and prompts
+to start from, over MCP. A tool takes its JSON input as a struct, and returns a
+struct as JSON.
 
 ## 1. Write the Tool
 
@@ -19,7 +20,7 @@ pub struct Found {
     titles: Vec<String>
 }
 
-/// The published posts whose title contains a word.
+/// The posts whose title contains a word.
 pub fn search(input: Search, ctx: Ctx) -> Result<Found, HttpError> {
     let mut db = ctx.db()?
     let posts = sqlx::all::<Post>(&mut db, query::select("blog_posts").filter("title", Op::ILike, query::contains_pattern(input.word)))?
@@ -40,7 +41,7 @@ pub fn app() -> wings::App {
     wings::App {
         name: "blog"
         urls: views::urls()
-        tools: #[agents::tool::<views::Search, views::Found>("search-posts", "Published posts whose title contains a word", views::search)]
+        tools: #[agents::tool::<views::Search, views::Found>("search-posts", "Posts whose title contains a word", views::search)]
     }
 }
 ```
@@ -52,12 +53,48 @@ say what it does and what it returns. A name is letters, digits, `_`, `-` and
 A view the site already has can be a tool too, with `urls::agent`
 ([Agents](../agents.md#a-sites-tools)).
 
-## 3. Try It in Development
+## 3. Add a Resource and a Prompt
 
-`wings mcp` lists the site's tools next to the development tools, so a coding
-agent working on the site can call `search-posts` while it builds the site.
+A resource is a document at a URI. This one reads one post:
 
-## 4. Turn On the Endpoint
+```gossamer
+pub struct PostRef {
+    id: i64
+}
+
+pub fn post_text(p: PostRef, ctx: Ctx) -> Result<agents::Contents, HttpError> {
+    let mut db = ctx.db()?
+    let post = sqlx::optional::<Post>(&mut db, query::select("blog_posts").where_eq("id", p.id))?.ok_or(HttpError::not_found())?
+    Ok(agents::text(f"# {post.title}\n\n{post.body}"))
+}
+```
+
+A prompt is a message a person picks by name:
+
+```gossamer
+pub struct Topic {
+    topic: String
+}
+
+pub fn outline(t: Topic, _ctx: Ctx) -> Result<Vec<agents::Message>, HttpError> {
+    Ok(#[agents::user(f"Outline a post about {t.topic}. Search the blog first, so it repeats nothing.")])
+}
+```
+
+List both in the app:
+
+```gossamer
+resources: #[agents::resource_with::<views::PostRef>("blog://posts/{id}", views::post_text, name: "post", about: "One post", mime_type: "text/markdown")]
+prompts: #[agents::prompt::<views::Topic>("outline-post", "Outlines a new post", views::outline)]
+```
+
+## 4. Try Them in Development
+
+`wings mcp` lists the site's tools, resources and prompts next to the
+development tools, so a coding agent working on the site can call
+`search-posts` while it builds the site.
+
+## 5. Turn On the Endpoint
 
 Off by default:
 
@@ -66,8 +103,8 @@ Off by default:
 enabled = true
 ```
 
-Agents then reach the site's tools over MCP at `/agents/mcp`, each request
-carrying an API key:
+Agents then reach all three over MCP at `/agents/mcp`, each request carrying an
+API key:
 
 ```sh
 ./mysite agent-key ada research-bot
@@ -77,5 +114,4 @@ The command prints the key once. The agent sends it as `Authorization: Bearer <k
 and calls as that user, up to `[agents] calls_per_minute` (60) a minute. Past
 that it gets a 429. `auth::revoke_api_key` ends a key.
 
-This endpoint serves only the site's tools and agent routes, never the
-development tools.
+This endpoint never serves the development tools.

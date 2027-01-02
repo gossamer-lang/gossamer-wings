@@ -26,6 +26,8 @@ One app of a project: its routes, the migrations for its tables, and the folders
 | `statics: String = ""` | A folder of static files, which the site searches before the project's. |
 | `folders: Vec<String> = #[]` | Other folders the app reads at run time, such as its messages or Markdown pages, which `wings build` packages with the site. |
 | `tools: Vec<agents::Tool> = #[]` | Tools the app offers agents, in addition to its `agent` routes. |
+| `resources: Vec<agents::Resource> = #[]` | Documents the app offers agents, each at a URI. |
+| `prompts: Vec<agents::Prompt> = #[]` | Prompts the app offers the people who use agents. |
 | `default_templates: Vec<(String, String)> = #[]` | Templates the app includes, as `(name, text)`, which the site uses unless the project has a template of the same name. |
 | `commands: Vec<Command> = #[]` | Commands the app adds to `wings`: `wings <name> [args]` runs one. |
 | `backends: Vec<auth::Backend> = #[]` | Ways of recognising users the app offers; `[auth] backends` turns them on by name. |
@@ -249,7 +251,7 @@ Builds the site without serving it, to check that the settings, the routes, the 
 ### `VERSION`
 
 ```gossamer
-pub const VERSION: String = "0.2.3"
+pub const VERSION: String = "0.3.0"
 ```
 
 The version of Wings.
@@ -265,7 +267,7 @@ The Wings skill card (`src/SKILL.md`), which the Wings build embeds and `wings m
 ### `BUILT_IN_COMMANDS`
 
 ```gossamer
-pub const BUILT_IN_COMMANDS: [String; 17] = [ "new", "startapp", "run", "migrate", "routes", "check", "createsuperuser", "agent-key", "build", "mcp" "version", "help", "commands", "folders", "mcp-list", "mcp-call", "clearcache" ]
+pub const BUILT_IN_COMMANDS: [String; 21] = [ "new", "startapp", "run", "migrate", "routes", "check", "createsuperuser", "agent-key", "build", "mcp" "version", "help", "commands", "folders", "mcp-list", "mcp-call", "mcp-resources", "mcp-read" "mcp-prompts", "mcp-prompt", "clearcache" ]
 ```
 
 The built-in commands of `wings` and the project's program, which no app command may use.

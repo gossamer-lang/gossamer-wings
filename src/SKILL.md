@@ -73,7 +73,8 @@ pub fn urls() -> Vec<urls::Route> {
   path is 426.
 - `agent` exposes a view to agents as the MCP tool `name`, described by
   `about`; `input: Some(agents::schema::<Body>())` describes its JSON body.
-  Agents reach it by tool call only, never over HTTP.
+  Agents reach it by tool call only, never over HTTP. Its group's `login` and
+  `max_body_bytes` policy applies; a tool, resource or prompt checks `ctx.user()` itself.
 - `{id}` captures one segment and `{rest...}` the rest of the path, each
   with its percent-encoding decoded.
   `urls::include("blog/", blog::urls())` mounts an app's routes.
@@ -246,7 +247,7 @@ Tests: `let mut c = wings::test::client(#[auth::app(), blog::app()])?` builds
 the site on a fresh database; `c.get(path)`, `c.post(path, fields)` (the CSRF
 token filled in), `c.db()`, `c.sent_mail()`, `test::location(response)`.
 
-## 8. Tools for agents
+## 8. Tools, resources and prompts for agents
 
 An app may offer a tool with no route behind it:
 
@@ -260,7 +261,20 @@ wings::App {
 `run` is `Fn(In, Ctx) -> Result<Out, HttpError>`. Wings refuses input that does
 not decode into `In`, naming the field.
 
-In production, `[agents] enabled = true` serves the agent routes and app tools
+A resource is a document at a URI, and a prompt a message a person picks:
+
+```gossamer
+resources: #[agents::resource_with::<PostRef>("blog://posts/{id}", post_text, name: "post", about: "One post")]
+prompts: #[agents::prompt::<Week>("weekly-summary", "Sums up a week", weekly)]
+```
+
+`post_text` is `Fn(PostRef, Ctx) -> Result<agents::Contents, HttpError>` and
+returns `agents::text(s)` or `agents::binary(bytes)`. `agents::resource` takes a
+`Fn(Ctx)`, and `ctx.param("id")` reads a capture. `weekly` is
+`Fn(Week, Ctx) -> Result<Vec<agents::Message>, HttpError>` and returns
+`#[agents::user(s)]`; a field with a default is an optional argument.
+
+In production, `[agents] enabled = true` serves all of them
 at `[agents] url` to API keys from `wings agent-key <user> [name]` (and, with
 the `jwt` backend, to tokens from the identity provider, named in the RFC 9728
 metadata the site publishes), each within `[agents] calls_per_minute`;
@@ -286,7 +300,7 @@ for each call, so it always reads the files on disk. Every tool needs
 | `wings_execute` | SQL that writes to it |
 | `wings_startapp` | adds an app |
 
-It lists the site's agent routes and app tools beside them.
+It lists the site's agent routes, tools, resources and prompts beside them.
 
 ## 10. After every change
 

@@ -43,6 +43,10 @@ What a route requires of the user.
 | `permission: String = ""` | A permission the user must have (`"blog.publish"`); empty for none. |
 | `staff: bool = false` | Whether the user must be staff. |
 
+| Method | Does |
+|---|---|
+| `admits(&self, user: User) -> bool` | Whether `user` is staff where that is required, and has the permission. |
+
 ### `RoutePlan`
 
 ```gossamer
@@ -61,6 +65,7 @@ What a route's policy does on each request, computed once, when the site builds 
 | Method | Does |
 |---|---|
 | `check(&self, r: http::Request) -> Option<Result<http::Response, HttpError>>` | The response to a request the policy refuses before its view runs: the rate limiter's 429, or a 413 for a body over the limit. |
+| `check_agent(&self, user: Option<User>, body: String) -> Result<(), HttpError>` | An error when an agent's tool call, made as `user` with `body`, breaks the policy: a 401 without a user the route needs, a 403 for a user it does not admit, and a 413 for a body over the limit. |
 | `finish(&self, response: http::Response) -> http::Response` | `response` with the policy's headers added. |
 | `preflight(&self) -> Option<http::Response>` | The CORS preflight response, when the policy sets `cors`. |
 | `stateful(&self) -> bool` | Whether the request needs state prepared before the view: a session, a CSRF check, a user, or a bearer token. |

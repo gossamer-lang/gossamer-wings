@@ -56,4 +56,4 @@ usual features of a full-stack framework, leaving out the ORM.
 Wings also builds a site into one native binary packaged for a server
 (`wings build`), stores data in an embedded database unless `settings.toml`
 picks PostgreSQL, sets up new projects for coding agents with two MCP servers,
-can expose views as MCP tools, and gives users API keys for agents.
+can offer MCP tools, resources and prompts, and gives users API keys for agents.

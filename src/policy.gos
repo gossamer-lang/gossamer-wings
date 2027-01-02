@@ -1,7 +1,7 @@
 use {
     std::http
     std::http::middleware
-    crate::views::HttpError
+    crate::views::{HttpError, User}
 }
 
 /// Per-route options. Each part is off unless set, and a route that sets
@@ -45,6 +45,11 @@ pub struct Login {
     pub permission: String = ""
     /// Whether the user must be staff.
     pub staff: bool = false
+
+    /// Whether `user` is staff where that is required, and has the permission.
+    pub fn admits(&self, user: User) -> bool {
+        (!self.staff || user.is_staff) && (self.permission == "" || user.has_perm(self.permission))
+    }
 }
 
 /// A policy that requires a signed-in user, and `permission` if given.
@@ -102,8 +107,8 @@ impl RoutePlan {
         // `body` is the bytes read as text, which is longer than they are
         // where they are not UTF-8.
         let size = if r.raw_body.is_empty() { r.body.byte_len() } else { r.raw_body.len() }
-        if self.max_body_bytes > 0 && size > self.max_body_bytes {
-            return Some(Err(HttpError { status: 413, message: "request body too large" }))
+        if let Err(e) = self.check_size(size) {
+            return Some(Err(e))
         }
         if let Some(gate) = self.gate {
             let answer = gate.serve(r)
@@ -112,6 +117,28 @@ impl RoutePlan {
             }
         }
         None
+    }
+
+    /// An error when an agent's tool call, made as `user` with `body`, breaks
+    /// the policy: a 401 without a user the route needs, a 403 for a user it
+    /// does not admit, and a 413 for a body over the limit.
+    pub fn check_agent(&self, user: Option<User>, body: String) -> Result<(), HttpError> {
+        if let Some(login) = self.login {
+            let Some(u) = user else {
+                return Err(HttpError { status: 401, message: "this tool needs a signed-in user" })
+            }
+            if !login.admits(u) {
+                return Err(HttpError::forbidden())
+            }
+        }
+        self.check_size(body.byte_len())
+    }
+
+    fn check_size(&self, size: i64) -> Result<(), HttpError> {
+        if self.max_body_bytes > 0 && size > self.max_body_bytes {
+            return Err(HttpError { status: 413, message: "request body too large" })
+        }
+        Ok(())
     }
 
     /// `response` with the policy's headers added.

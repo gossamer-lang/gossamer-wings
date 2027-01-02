@@ -270,13 +270,14 @@ pub struct RouteDoc {
 }
 
 /// An `agent` route as a tool: its name, pattern, description, input
-/// schema, and view.
+/// schema, view, and the plan of its policy, if it has one.
 pub struct AgentRoute {
     pub name: String
     pub pattern: String
     pub about: String
     pub input: json::Value
     pub view: View
+    pub plan: Option<RoutePlan>
 }
 
 /// Builds the route table. A pattern that does not compile, two routes with
@@ -591,9 +592,9 @@ impl Urls {
     /// Every `agent` route, in table order.
     pub fn agents(&self) -> Vec<AgentRoute> {
         let mut out: Vec<AgentRoute> = #[]
-        for r in self.routes {
+        for (i, r) in self.routes.iter().enumerate() {
             if r.method == AGENT && let Some(view) = r.view {
-                out.push(AgentRoute { name: r.name, pattern: r.pattern, about: r.about, input: r.input, view })
+                out.push(AgentRoute { name: r.name, pattern: r.pattern, about: r.about, input: r.input, view, plan: self.plan(i) })
             }
         }
         out

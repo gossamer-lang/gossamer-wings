@@ -11,6 +11,38 @@ use {
     wings::{scaffold, settings}
 }
 
+// What the project's views gain: two resources and a prompt.
+const OFFERS: String = """
+
+struct Named {
+    name: String
+}
+
+fn logo(_ctx: Ctx) -> Result<wings::agents::Contents, HttpError> {
+    Ok(wings::agents::binary(#[1, 2, 3]))
+}
+
+fn page_text(n: Named, _ctx: Ctx) -> Result<wings::agents::Contents, HttpError> {
+    if n.name == "none" { return Err(HttpError::not_found()) }
+    Ok(wings::agents::text(f"the page {n.name}"))
+}
+
+fn review(n: Named, _ctx: Ctx) -> Result<Vec<wings::agents::Message>, HttpError> {
+    Ok(#[wings::agents::user(f"Review the page {n.name}")])
+}
+
+pub fn resources() -> Vec<wings::agents::Resource> {
+    #[
+        wings::agents::resource("pages://logo", logo, name: "logo", about: "The logo", mime_type: "image/png")
+        wings::agents::resource_with::<Named>("pages://{name}", page_text, name: "page", about: "One page")
+    ]
+}
+
+pub fn prompts() -> Vec<wings::agents::Prompt> {
+    #[wings::agents::prompt::<Named>("review-page", "Reviews a page", review)]
+}
+"""
+
 fn exchange(server: Child, message: String) -> Result<json::Value, errors::Error> {
     if !server.write_stdin(message + "\n") {
         return Err(errors::new(f"wings mcp stopped reading: {server.read_stderr()}"))
@@ -109,11 +141,33 @@ fn wings_mcp_serves_the_project_s_tools() -> Result<(), errors::Error> {
     assert(text_at(card, "/result/contents/0/text").starts_with("# Gossamer Wings"))
 
     let views = path::join(root, "src/pages/views.gos")
-    let good = fs::read_to_string(views)?
+    let good = fs::read_to_string(views)? + OFFERS
+    fs::write(views, good.bytes())?
+    let app = path::join(root, "src/pages/mod.gos")
+    fs::write(app, fs::read_to_string(app)?.replacen("name: \"pages\"", "name: \"pages\"\n        resources: views::resources()\n        prompts: views::prompts()", 1).bytes())?
+    let listed = exchange(server, """{"jsonrpc":"2.0","id":10,"method":"resources/list"}""")?
+    assert_eq(text_at(listed, "/result/resources/0/uri"), "wings://skill-card")
+    assert_eq(text_at(listed, "/result/resources/2/uri"), "pages://logo")
+    let templates = exchange(server, """{"jsonrpc":"2.0","id":11,"method":"resources/templates/list"}""")?
+    assert_eq(text_at(templates, "/result/resourceTemplates/0/uriTemplate"), "pages://{name}")
+    let page = exchange(server, """{"jsonrpc":"2.0","id":12,"method":"resources/read","params":{"uri":"pages://about"}}""")?
+    assert_eq(text_at(page, "/result/contents/0/text"), "the page about")
+    let logo = exchange(server, """{"jsonrpc":"2.0","id":13,"method":"resources/read","params":{"uri":"pages://logo"}}""")?
+    assert_eq(text_at(logo, "/result/contents/0/blob"), "AQID")
+    let missing = exchange(server, """{"jsonrpc":"2.0","id":14,"method":"resources/read","params":{"uri":"pages://none"}}""")?
+    assert_eq(json::pointer(missing, "/error/code").and_then(|c| json::as_i64(c)), Some(-32_002))
+    let prompts = exchange(server, """{"jsonrpc":"2.0","id":15,"method":"prompts/list"}""")?
+    assert_eq(text_at(prompts, "/result/prompts/0/arguments/0/name"), "name")
+    let filled = exchange(server, """{"jsonrpc":"2.0","id":16,"method":"prompts/get","params":{"name":"review-page","arguments":{"name":"about"}}}""")?
+    assert_eq(text_at(filled, "/result/messages/0/content/text"), "Review the page about")
     fs::write(views, (good + "\nfn broken( {\n").bytes())?
     let failed = call(server, 5, "wings_routes")?
     assert_eq(json::pointer(failed, "/result/isError").and_then(|v| json::as_bool(v)), Some(true))
     assert(text_at(failed, "/result/content/0/text").contains("error"), f"{failed}")
+    let own = exchange(server, """{"jsonrpc":"2.0","id":17,"method":"resources/list"}""")?
+    assert_eq(text_at(own, "/result/resources/0/uri"), "wings://skill-card")
+    let unread = exchange(server, """{"jsonrpc":"2.0","id":18,"method":"resources/read","params":{"uri":"pages://about"}}""")?
+    assert(text_at(unread, "/error/message").contains("error"), f"{unread}")
     // The built-in tools stay listed, so an agent can call one and read the
     // compile error.
     let broken = listed_tools(server, 7)?
